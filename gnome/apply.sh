@@ -14,6 +14,10 @@ KEYBINDINGS=(
   "kitty-session-dump|<Super><Shift>s|$HOME/.local/bin/kitty-session dump --all|Dump kitty sessions"
   "kitty-session-restore|<Super><Shift>r|$HOME/.local/bin/kitty-session restore|Restore kitty sessions"
 )
+# Print -> flameshot (GNOME's own screenshot UI stays on Alt+Print / Shift+Print)
+if command -v flameshot >/dev/null; then
+  KEYBINDINGS+=("flameshot|Print|flameshot gui|Flameshot screenshot")
+fi
 
 SCHEMA=org.gnome.settings-daemon.plugins.media-keys
 BASE=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings
