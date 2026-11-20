@@ -1,4 +1,8 @@
-"""Shared logger: each hook writes to <name>.log in this directory, rotated by size."""
+"""Shared logger: each hook writes to <name>.log, rotated by size.
+
+Logs live next to the hooks, or in $CLAUDE_CONFIG_DIR/logs/hooks when Claude
+Code runs with a separate config dir (claude-profile), so profiles don't mix.
+"""
 from contextlib import contextmanager
 from contextvars import ContextVar
 import logging
@@ -26,6 +30,15 @@ def model_context(model: str) -> Generator[None, None, None]:
         _current_model.reset(token)
 
 
+def log_dir() -> Path:
+    config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    if not config_dir:
+        return Path(__file__).parent
+    path = Path(config_dir) / "logs" / "hooks"
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 class _ModelTagFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         model = _current_model.get()
@@ -47,7 +60,7 @@ def get_logger(name: str) -> logging.Logger:
     )
 
     try:
-        log_file = Path(__file__).parent / f"{name}.log"
+        log_file = log_dir() / f"{name}.log"
         handler: logging.Handler = RotatingFileHandler(
             log_file, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUPS, encoding="utf-8"
         )

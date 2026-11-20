@@ -1,8 +1,11 @@
 claude_hooks_log() {
+  # Profiles (CLAUDE_CONFIG_DIR, e.g. via direnv) log under their own dir.
+  local log="${CLAUDE_CONFIG_DIR:+$CLAUDE_CONFIG_DIR/logs/hooks/stop_router.log}"
+  log="${log:-$HOME/.claude/hooks/stop_router.log}"
   if exists tspin; then
-    tspin -f ~/.claude/hooks/stop_router.log
+    tspin -f "$log"
   else
-    tail -f ~/.claude/hooks/stop_router.log
+    tail -f "$log"
   fi
 }
 
