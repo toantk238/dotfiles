@@ -8,8 +8,9 @@
 #
 # Modes:
 #   isolated (default)  set up once from .claude_custom, then independent:
-#                       - settings.json, CLAUDE.md: own copies (edit freely;
-#                         setup never overwrites them)
+#                       - settings.json, CLAUDE.md: own copies; edit freely,
+#                         `update` merges later .claude_custom changes in
+#                         without undoing yours (base copy in .base/)
 #                       - plugins: own installs of the plugins settings.json
 #                         enables (claude plugin install), own marketplaces
 #                       - MCP servers: .claude_custom/install-mcp.py
@@ -20,10 +21,15 @@
 #                       to ~/.claude; only logins and .claude.json are its own.
 #
 #   claude-profile new work [--shared]  create + set up a profile
-#   claude-profile setup work           (re)run isolated setup: missing links,
-#                                       MCP servers, plugins; converts others
-#   claude-profile setup --all          same for every isolated profile
+#   claude-profile update work          re-apply .claude_custom: settings.json
+#                                       and CLAUDE.md (3-way merge, the
+#                                       profile's own changes win), links, MCP
+#                                       servers, newly enabled plugins
+#     [--dry-run]                       show what would change
+#     [--force]                         take .claude_custom wholesale (*.bak)
+#   claude-profile update --all         same for every isolated profile
 #                                       (./install.sh runs this)
+#   claude-profile setup work           = update; also converts a shared profile
 #   claude-profile work [args...]       run claude in it (alias: ccp work)
 #   claude-profile use work             pin it to this dir: .envrc + direnv allow
 #   claude-profile ls                   list profiles, mode, login, MCP logins
@@ -140,9 +146,12 @@ PY
 # their marketplaces first (sources from ~/.claude's known marketplaces or
 # settings' extraKnownMarketplaces). Already-installed ones are skipped.
 _claude_profile_install_plugins() {
-  local dir="$1" kind a b claude_bin
+  local dir="$1" dry="${2:-0}" kind a b claude_bin
   claude_bin="$(whence -p claude)" || { print -u2 "claude-profile: claude not on PATH; skipped plugins"; return 0 }
   while IFS=$'\t' read -r kind a b; do
+    if (( dry )) && [[ "$kind" != X ]]; then
+      print "  would add ${${kind/M/marketplace}/P/plugin} $a"; continue
+    fi
     case "$kind" in
       M) print "  marketplace $a ($b)"
          CLAUDE_CONFIG_DIR="$dir" "$claude_bin" plugin marketplace add "$b" >/dev/null 2>&1 ||
@@ -183,8 +192,133 @@ PY
 }
 
 # Full isolated setup; safe to re-run. Converts shared/legacy profiles.
+# Bring the profile's own settings.json / CLAUDE.md up to date with
+# .claude_custom/settings.json (hook paths rewritten to the profile) and
+# ~/.claude/CLAUDE.md. Three-way merge against <profile>/.base/, the upstream
+# copy last applied: values the profile never changed take the new upstream
+# value; values it changed (e.g. a plugin turned on with /plugin) are kept and
+# reported. $2=1 --force: take upstream wholesale (old file kept as *.bak).
+# $3=1 --dry-run: report only.
+_claude_profile_sync_config() {
+  python3 - "$1" "$_claude_profile_dotdir/.claude_custom/settings.json" \
+    "$HOME/.claude/CLAUDE.md" "${1/#$HOME/~}" "${2:-0}" "${3:-0}" <<'PY'
+import json, os, shutil, sys
+dirp, s_src, md_src, tilde, force, dry = sys.argv[1:]
+force, dry = force == "1", dry == "1"
+base_dir = os.path.join(dirp, ".base")
+MISSING = object()
+
+def read(p):
+    try:
+        with open(p) as f:
+            return f.read()
+    except OSError:
+        return None
+
+def write(p, text):
+    if dry:
+        return
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    tmp = p + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, p)
+
+def backup(p):
+    if not dry and os.path.isfile(p) and not os.path.islink(p):
+        shutil.copy2(p, p + ".bak")
+
+def merge(b, l, n, path, log):
+    if l == n:
+        return l
+    if l == b:
+        log.append(("update", path))
+        return n
+    if n == b:
+        return l  # profile's own change; upstream unchanged
+    if isinstance(l, dict) and isinstance(n, dict):
+        b = b if isinstance(b, dict) else {}
+        out = {}
+        for k in list(l) + [k for k in n if k not in l]:
+            r = merge(b.get(k, MISSING), l.get(k, MISSING), n.get(k, MISSING), path + [k], log)
+            if r is not MISSING:
+                out[k] = r
+        return out
+    log.append(("keep", path))
+    return l
+
+def dumps(d):
+    return json.dumps(d, indent=2, ensure_ascii=False) + "\n"
+
+verb = "would " if dry else ""
+# --- settings.json
+s_path = os.path.join(dirp, "settings.json")
+s_base_path = os.path.join(base_dir, "settings.json")
+new = json.loads(read(s_src).replace("~/.claude/", tilde + "/"))
+if os.path.islink(s_path) or read(s_path) is None:
+    if not dry and os.path.islink(s_path):
+        os.remove(s_path)
+    write(s_path, dumps(new))
+    print(f"  settings.json: {verb}copy from .claude_custom (the profile's own from now on)")
+else:
+    local = json.loads(read(s_path))
+    base_text = read(s_base_path)
+    if base_text is not None:
+        base = json.loads(base_text)
+    else:
+        # Set up before .base existed: assume only plugin choices (and the
+        # marketplaces `claude plugin` records) were made in the profile;
+        # everything else follows .claude_custom.
+        base = dict(local, enabledPlugins=new.get("enabledPlugins", {}),
+                    extraKnownMarketplaces=new.get("extraKnownMarketplaces", {}))
+    log = []
+    if force:
+        result = new
+        if new != local:
+            log.append(("update", ["(all, --force)"]))
+    else:
+        result = merge(base, local, new, [], log)
+    upd = [".".join(map(str, p)) for k, p in log if k == "update"]
+    keep = [".".join(map(str, p)) for k, p in log if k == "keep"]
+    if result != local:
+        backup(s_path)
+        write(s_path, dumps(result))
+    print(f"  settings.json: {verb}update {len(upd)}" + (f" ({', '.join(upd)})" if upd else ""))
+    if keep:
+        print(f"  settings.json: kept the profile's own value for {', '.join(keep)} (--force to take .claude_custom's)")
+write(s_base_path, dumps(new))
+
+# --- CLAUDE.md
+md_new = read(md_src)
+if md_new is not None:
+    md_path = os.path.join(dirp, "CLAUDE.md")
+    md_base_path = os.path.join(base_dir, "CLAUDE.md")
+    md_local, md_base = read(md_path), read(md_base_path)
+    if os.path.islink(md_path) or md_local is None:
+        if not dry and os.path.islink(md_path):
+            os.remove(md_path)
+        write(md_path, md_new)
+        print(f"  CLAUDE.md: {verb}copy from ~/.claude")
+    elif md_local != md_new:
+        if force or md_local == md_base:
+            backup(md_path)
+            write(md_path, md_new)
+            print(f"  CLAUDE.md: {verb}update from ~/.claude")
+        else:
+            print("  CLAUDE.md: has the profile's own edits; kept (--force to replace)")
+    write(md_base_path, md_new)
+PY
+}
+
+# Full isolated setup / update; safe to re-run. Converts shared/legacy
+# profiles. $2=1 --force, $3=1 --dry-run (see _claude_profile_sync_config).
 _claude_profile_setup() {
-  local dir="$1" src tilde
+  local dir="$1" force="${2:-0}" dry="${3:-0}"
+  if (( dry )); then
+    _claude_profile_sync_config "$dir" "$force" 1
+    _claude_profile_install_plugins "$dir" 1
+    return
+  fi
   mkdir -p -- "$dir" && chmod 700 "$dir" || return
   if [[ "$(_claude_profile_mode "$dir")" == shared && -f "$dir/.claude.json" ]]; then
     # Servers mirrored from ~/.claude.json; isolated installs its own.
@@ -192,18 +326,7 @@ _claude_profile_setup() {
   fi
   print isolated > "$dir/.profile-mode"
   _claude_profile_link "$dir" || return
-  # Own settings.json: .claude_custom's, with hook paths pointing at this
-  # profile so hooks see it (their code is the linked hooks/ dir).
-  if [[ ! -f "$dir/settings.json" || -L "$dir/settings.json" ]]; then
-    rm -f -- "$dir/settings.json"
-    tilde="${dir/#$HOME/~}"
-    sed "s#~/\.claude/#$tilde/#g" "$_claude_profile_dotdir/.claude_custom/settings.json" > "$dir/settings.json"
-    print "  settings.json: copied from .claude_custom (now this profile's own)"
-  fi
-  if [[ ! -e "$dir/CLAUDE.md" && -f "$HOME/.claude/CLAUDE.md" ]]; then
-    cp -- "$HOME/.claude/CLAUDE.md" "$dir/CLAUDE.md"
-    print "  CLAUDE.md: copied from ~/.claude (now this profile's own)"
-  fi
+  _claude_profile_sync_config "$dir" "$force" 0 || return
   _claude_profile_sync_state "$dir" || return
   if [[ -f "$_claude_profile_dotdir/.claude_custom/.local.mcp.json" ]]; then
     CLAUDE_CONFIG_DIR="$dir" python3 "$_claude_profile_dotdir/.claude_custom/install-mcp.py" >/dev/null \
@@ -252,7 +375,7 @@ _claude_profile_dir() {
 }
 
 _claude_profile_valid_name() {
-  if [[ ! "$1" =~ '^[A-Za-z0-9_.-]+$' ]] || [[ "$1" == (default|ls|list|new|add|rm|remove|use|setup|help) ]]; then
+  if [[ ! "$1" =~ '^[A-Za-z0-9_.-]+$' ]] || [[ "$1" == (default|ls|list|new|add|rm|remove|use|setup|update|help) ]]; then
     print -u2 "claude-profile: bad profile name '$1' (letters, digits, . _ -; not a subcommand name)"
     return 1
   fi
@@ -287,22 +410,42 @@ claude-profile() {
       print "profile '$name' ready ($(_claude_profile_mode "$dir")): $dir"
       print "next: claude-profile $name   then /login and /mcp -> figma -> Authenticate"
       ;;
-    setup)
-      name="$2"
-      if [[ "$name" == --all ]]; then
-        # Re-apply to every isolated profile (install.sh runs this).
+    update|setup)
+      local arg force=0 dry=0 all=0
+      name=""
+      for arg in "${@:2}"; do
+        case "$arg" in
+          --force) force=1 ;;
+          --dry-run|-n) dry=1 ;;
+          --all) all=1 ;;
+          -*) print -u2 "claude-profile: unknown option $arg"; return 1 ;;
+          *) name="$arg" ;;
+        esac
+      done
+      if (( all )); then
+        # Every isolated profile (install.sh runs this).
         local -i n=0
         for dir in "$CLAUDE_PROFILE_ROOT"/*(N/); do
           [[ "$(_claude_profile_mode "$dir")" == (isolated|legacy) ]] || continue
-          print "${dir:t}:"; _claude_profile_setup "$dir" || return; (( n++ ))
+          print "${dir:t}:"; _claude_profile_setup "$dir" "$force" "$dry" || return; (( n++ ))
         done
-        print "$n isolated profile(s) updated"
+        print "$n isolated profile(s) $( (( dry )) && print checked || print updated)"
         return
+      fi
+      if [[ -z "$name" ]]; then
+        print -u2 "usage: claude-profile update <name>|--all [--dry-run] [--force]"; return 1
       fi
       _claude_profile_valid_name "$name" || return
       dir="$CLAUDE_PROFILE_ROOT/$name"
-      _claude_profile_setup "$dir" || return
-      print "profile '$name' set up (isolated): $dir"
+      if [[ "$cmd" == update && ! -d "$dir" ]]; then
+        print -u2 "claude-profile: no profile '$name' (create it: claude-profile new $name)"; return 1
+      fi
+      if [[ "$(_claude_profile_mode "$dir")" == shared && "$cmd" == update ]] && (( ! dry )); then
+        print -u2 "claude-profile: '$name' is a shared profile (follows ~/.claude already); 'claude-profile setup $name' converts it to isolated"
+        return 1
+      fi
+      _claude_profile_setup "$dir" "$force" "$dry" || return
+      (( dry )) || print "profile '$name' up to date with .claude_custom: $dir"
       ;;
     rm|remove)
       name="$2"; dir="$CLAUDE_PROFILE_ROOT/$name"
@@ -351,12 +494,12 @@ _claude_profile_complete() {
   profiles=(default "$CLAUDE_PROFILE_ROOT"/*(N/:t))
   if (( CURRENT == 2 )); then
     _alternatives \
-      'commands:command:((ls\:"list profiles" new\:"create a profile" setup\:"(re)run isolated setup" rm\:"delete a profile" use\:"pin a profile to this dir (direnv)" help\:"show usage"))' \
+      'commands:command:((ls\:"list profiles" new\:"create a profile" update\:"re-apply .claude_custom to a profile" setup\:"update, or convert a shared profile" rm\:"delete a profile" use\:"pin a profile to this dir (direnv)" help\:"show usage"))' \
       "profiles:profile:(${profiles[*]})"
   elif (( CURRENT == 3 )) && [[ "${words[2]}" == (rm|remove) ]]; then
     _values profile "${profiles[@]:#default}"
-  elif (( CURRENT == 3 )) && [[ "${words[2]}" == setup ]]; then
-    _values profile --all "${profiles[@]:#default}"
+  elif (( CURRENT >= 3 )) && [[ "${words[2]}" == (setup|update) ]]; then
+    _values -w option --all --dry-run --force "${profiles[@]:#default}"
   elif (( CURRENT == 3 )) && [[ "${words[2]}" == use ]]; then
     _values profile "${profiles[@]}"
   elif (( CURRENT == 4 )) && [[ "${words[2]}" == (new|add) ]]; then
