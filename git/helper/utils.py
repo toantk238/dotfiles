@@ -20,7 +20,11 @@ def console_chooser(prompt: str, options: list[str]) -> int | None:
     print(prompt)
     for i, option in enumerate(options):
         print(f"  [{i}] {option}")
-    answer = input("Pick a number, or press Enter to skip: ").strip().lower()
+    try:
+        answer = input("Pick a number, or press Enter to skip: ").strip().lower()
+    except EOFError:  # stdin closed / not a terminal: same as skipping
+        print()
+        return None
     if answer in ("", "n", "no"):
         return None
     try:

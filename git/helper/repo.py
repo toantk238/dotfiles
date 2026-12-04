@@ -242,9 +242,10 @@ class GitRepo:
             raise ValueError(f"branch '{name}' not found in {self}")
         return branch.peel(Commit).id
 
-    def ensure_can_merge(self) -> None:
-        """RuntimeError unless the tree is clean and no merge is in progress."""
-        dirty = self.changed_paths()
+    def ensure_can_merge(self, ignore: set[str] | None = None) -> None:
+        """RuntimeError unless the tree is clean (paths in `ignore` aside) and no
+        merge is in progress."""
+        dirty = [path for path in self.changed_paths() if path not in (ignore or set())]
         if dirty:
             raise RuntimeError(f"{self} has uncommitted changes: {', '.join(dirty)}")
         if self.merge_in_progress():

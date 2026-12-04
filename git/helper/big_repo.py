@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from pygit2 import Branch, GitError, Oid
@@ -30,6 +31,17 @@ def _norm(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())
 
 
+@dataclass
+class _SubStep:
+    """What `merge` does in one changed submodule: "checkout" `checkout` (a branch
+    at `theirs`), "merge" `theirs` into its branch, or "keep" (already contains it)."""
+    path: str
+    repo: GitRepo
+    theirs: Oid
+    action: str
+    checkout: Branch | None = None
+
+
 class BigRepo:
 
     def __init__(self, path: str | Path, chooser: Chooser | None = None, ai: str | None = None) -> None:
@@ -38,6 +50,8 @@ class BigRepo:
         self._repo = GitRepo.open(path)
         self._chooser: Chooser = chooser or console_chooser
         self._ai = ai
+        self._asked_tool = False  # "ask" mode: the user's pick is reused for every repo
+        self._picked_tool: str | None = None
 
     @property
     def main_branch(self) -> str | None:
@@ -95,54 +109,74 @@ class BigRepo:
     def merge(self, branch: str) -> bool:
         """Merge `branch` into the main repo, submodules first.
 
-        Every submodule whose pointer differs between HEAD and `branch` is checked
-        before anything is touched. When the commit `branch` records for it already
-        contains the submodule's checkout and a branch points exactly at that
-        commit, that branch gets checked out. Otherwise the submodule must be on a
-        branch, be clean, and merging the recorded commit into that branch must not
-        conflict. Any failure aborts the whole merge with nothing changed. Then each
-        submodule is checked out / merged (fast-forward or merge commit), and
-        finally the main repo is merged as usual, recording the submodule commits.
-        File conflicts in the main repo go to the AI tool if one is configured.
-        Returns True when everything is committed."""
+        1. Check every submodule whose pointer differs between HEAD and `branch`
+           before anything is touched: it must be clean and have the commit
+           `branch` records for it. When that commit already contains the
+           submodule's checkout and a branch points exactly at it, that branch gets
+           checked out. Otherwise the submodule must be on a branch. Any failure
+           stops the whole merge with nothing changed.
+        2. Check out / merge each submodule. A merge that conflicts is handed to
+           the AI tool, again and again, until no conflict is left; then it is
+           committed inside the submodule.
+        3. Merge the main repo, recording the submodule commits; its file
+           conflicts go through the same AI loop. The merge commit message lists
+           what happened in each submodule.
+
+        A submodule merge left in progress by an earlier run is finished first, so
+        re-running after resolving by hand resumes. Returns True when everything
+        is committed."""
         target = self._repo.branch_tip(branch)
-        self._repo.ensure_can_merge()
+        if not self._finish_pending_submodule_merges():
+            return False
+        self._repo.ensure_can_merge(ignore=self._advanced_submodules(target))
 
         plan, problems = self._check_submodules(branch, target)
         if problems:
-            logger.error("Not merging %s, submodules are not safe to merge:\n  %s",
+            logger.error("Not merging %s, submodules are not ready:\n  %s",
                          branch, "\n  ".join(problems))
             return False
 
         pinned: dict[str, Oid] = {}
-        for path, sub, theirs, checkout in plan:
-            if checkout is not None:
-                logger.info("Submodule %s: checking out %s at %s (recorded on %s)", path,
-                            checkout.shorthand, str(theirs)[:10], branch)
-                if not sub.check_out_at(checkout, theirs):
-                    raise RuntimeError(f"Submodule {path}: could not check out {checkout.shorthand}")
-                pinned[path] = sub.head_id
-                continue
-            into = sub.current_branch
-            logger.info("Submodule %s: merging %s (recorded on %s) into %s",
-                        path, str(theirs)[:10], branch, into)
-            if not sub.merge_commit(theirs, f"Merge {branch}'s {path} ({str(theirs)[:10]}) into {into}"):
-                # checked conflict-free just above, so only a race gets here
-                raise RuntimeError(f"Submodule {path}: unexpected conflicts merging {str(theirs)[:10]}; "
-                                   f"fix them in {sub.workdir}")
-            pinned[path] = sub.head_id
+        notes: list[str] = []
+        for step in plan:
+            note = self._apply_submodule_step(branch, step)
+            if note is None:
+                return False
+            pinned[step.path] = step.repo.head_id
+            notes.append(note)
 
         into = self.main_branch or "detached HEAD"
-        if not self._repo.merge_commit(target, f"Merge branch '{branch}' into {into}", pinned):
+        message = f"Merge branch '{branch}' into {into}"
+        if notes:
+            message += "\n\nSubmodules:\n" + "\n".join(f"- {note}" for note in notes)
+        if not self._repo.merge_commit(target, message, pinned):
             logger.warning("Merge of %s stopped on conflicts", branch)
             return self.resolve_conflicts()
         return True
 
-    def _check_submodules(self, branch: str, target: Oid
-                          ) -> tuple[list[tuple[str, GitRepo, Oid, Branch | None]], list[str]]:
-        """Returns (plan, problems). Plan items are (path, repo, their commit, branch
-        to check out at it, or None to merge their commit into the current branch)."""
-        plan: list[tuple[str, GitRepo, Oid, Branch | None]] = []
+    def _advanced_submodules(self, target: Oid) -> set[str]:
+        """Paths of submodules the merge changes whose clean checkout moved past the
+        recorded commit (their merge was finished by hand or by an earlier run).
+        The main repo shows them as modified, but the merge records them anyway."""
+        head = self._repo.head_id
+        moved: set[str] = set()
+        for module in self._repo.submodules:
+            path = module.path
+            ours = self._repo.gitlink(head, path)
+            if ours is None or ours == self._repo.gitlink(target, path):
+                continue
+            try:
+                sub = GitRepo.from_submodule(module)
+            except GitError:
+                continue
+            if not sub.changed_paths() and sub.head_id != ours and sub.contains(sub.head_id, ours):
+                moved.add(path)
+        return moved
+
+    def _check_submodules(self, branch: str, target: Oid) -> tuple[list[_SubStep], list[str]]:
+        """Returns (plan, problems): what to do in each changed submodule, and why
+        the merge cannot start (empty when it can)."""
+        plan: list[_SubStep] = []
         problems: list[str] = []
         head = self._repo.head_id
         preferred = self._repo.local_branch_name(branch)
@@ -170,58 +204,109 @@ class BigRepo:
             if sub.contains(theirs, sub.head_id):
                 checkout = sub.branch_at(theirs, preferred, self._chooser)
                 if checkout is not None:
-                    plan.append((path, sub, theirs, checkout))
+                    plan.append(_SubStep(path, sub, theirs, "checkout", checkout))
                     continue
             if sub.current_branch is None:
                 problems.append(f"{path}: detached at {str(sub.head_id)[:10]}, not on a branch "
                                 "(run `gittool sync` or check one out)")
                 continue
             if sub.contains(sub.head_id, theirs):
-                logger.info("Submodule %s: %s already contains %s", path, sub.current_branch,
-                            str(theirs)[:10])
+                plan.append(_SubStep(path, sub, theirs, "keep"))
                 continue
             conflicts = sub.merge_conflicts_with(theirs)
             if conflicts:
-                problems.append(f"{path}: merging {str(theirs)[:10]} (recorded on {branch}) into "
-                                f"{sub.current_branch} conflicts in {', '.join(conflicts)}")
-                continue
-            plan.append((path, sub, theirs, None))
+                logger.info("Submodule %s: merging %s into %s will conflict in %s; the AI tool "
+                            "gets those", path, str(theirs)[:10], sub.current_branch,
+                            ", ".join(conflicts))
+            plan.append(_SubStep(path, sub, theirs, "merge"))
         return plan, problems
+
+    def _apply_submodule_step(self, branch: str, step: _SubStep) -> str | None:
+        """Do one plan step. Returns a line for the main merge message, or None
+        when the submodule merge stopped on conflicts nobody resolved."""
+        path, sub, theirs, short = step.path, step.repo, step.theirs, str(step.theirs)[:10]
+        if step.action == "checkout":
+            name = step.checkout.shorthand
+            logger.info("Submodule %s: checking out %s at %s (recorded on %s)", path, name, short, branch)
+            if not sub.check_out_at(step.checkout, theirs):
+                raise RuntimeError(f"Submodule {path}: could not check out {name}")
+            return f"{path}: checked out {sub.current_branch} at {short}"
+        into = sub.current_branch
+        if step.action == "keep":
+            logger.info("Submodule %s: %s already contains %s", path, into, short)
+            return f"{path}: {into} already contains {short}"
+
+        logger.info("Submodule %s: merging %s (recorded on %s) into %s", path, short, branch, into)
+        if sub.merge_commit(theirs, f"Merge {branch}'s {path} ({short}) into {into}"):
+            return f"{path}: merged {short} into {into}"
+        files = self._file_conflicts(sub)
+        if not self._finish_submodule_merge(path, sub, f"{branch}'s {path} ({short})"):
+            logger.error("Submodule %s: merge stopped on conflicts. Resolve them there and `git add` "
+                         "them (or commit), then run `gittool merge -b %s` again.", path, branch)
+            return None
+        return f"{path}: merged {short} into {into}, conflicts resolved in {', '.join(files)}"
+
+    def _finish_pending_submodule_merges(self) -> bool:
+        """Finish submodule merges an earlier run (or the user) left in progress."""
+        for module in self._repo.submodules:
+            try:
+                sub = GitRepo.from_submodule(module)
+            except GitError:
+                continue
+            if sub.merge_in_progress():
+                logger.info("Submodule %s: finishing the merge left in progress", module.path)
+                if not self._finish_submodule_merge(module.path, sub):
+                    logger.error("Submodule %s: conflicts remain; resolve them and `git add` them, "
+                                 "then run gittool again", module.path)
+                    return False
+        return True
+
+    def _finish_submodule_merge(self, path: str, sub: GitRepo, theirs: str | None = None) -> bool:
+        """Resolve a submodule's merge in progress (AI loop) and commit it."""
+        ours = sub.current_branch or "HEAD"
+        theirs = theirs or f"{sub.merge_source() or 'MERGE_HEAD'} (submodule {path})"
+        nested = [module.path for module in sub.submodules]
+        if not self._resolve_loop(sub, ours, theirs, nested):
+            return False
+        if sub.conflicts():  # nested submodule pointers: not ours to guess
+            return False
+        sub.finish_merge()
+        sub.update_submodules()
+        return True
 
     def resolve_conflicts(self) -> bool:
         """Finish a main-repo merge left on conflicts: hand leftover files to the AI
-        tool if configured, then commit. Safe to re-run."""
+        tool (until none remain) if configured, then commit. Safe to re-run."""
         if self._repo.conflicts():
             return self._resolve_main_conflicts()
         if self._repo.merge_in_progress():
             logger.info("No conflicts left, committing the merge")
             self._repo.finish_merge()
+            self._repo.update_submodules()
         return True
 
     def _resolve_main_conflicts(self) -> bool:
         ours = self.main_branch or "HEAD"
         theirs = self._repo.merge_source() or "MERGE_HEAD"
         submodules = {module.path: module for module in self._repo.submodules}
-        files: list[str] = []
         stuck: list[str] = []
 
         for ancestor, our_entry, their_entry in self._repo.conflicts():
             path = next(e.path for e in (ancestor, our_entry, their_entry) if e is not None)
-            if path not in submodules:
-                files.append(path)
-            elif not self._take_merged_submodule(path, submodules[path], our_entry, their_entry):
+            if path in submodules and not self._take_merged_submodule(path, submodules[path],
+                                                                      our_entry, their_entry):
                 stuck.append(path)
 
         if stuck:
             logger.error("Submodule pointer conflicts in %s: the submodule checkout does not contain "
                          "both sides. Merge them inside the submodule, `git add` it, then run "
                          "`gittool resolve_conflicts` again.", ", ".join(stuck))
-        if files:
-            files = self._resolve_with_ai(self._repo, files, ours, theirs, list(submodules))
-        if files:
+        resolved = self._resolve_loop(self._repo, ours, theirs, list(submodules))
+        if not resolved:
             logger.error("Still conflicted: %s. Resolve by hand and `git add`, then run "
-                         "`gittool resolve_conflicts` again.", ", ".join(files))
-        if stuck or files:
+                         "`gittool resolve_conflicts` again.",
+                         ", ".join(self._file_conflicts(self._repo, list(submodules))))
+        if stuck or not resolved:
             return False
         self._repo.finish_merge()
         self._repo.update_submodules()
@@ -245,31 +330,53 @@ class BigRepo:
 
     # --------------------------------------------------------------- ai ---
 
-    def _resolve_with_ai(self, repo: GitRepo, files: list[str], ours: str, theirs: str,
-                         submodules: list[str]) -> list[str]:
-        """Offer/launch the AI tool for `files`; return the paths still conflicted."""
-        tool = self._pick_ai_tool()
-        if tool is None:
-            return files
-        prompt = ai.conflict_prompt(repo.workdir, ours, theirs, files, submodules)
-        ai.run_tool(tool, prompt, repo.workdir)
-        left = [path for path in repo.conflicted_paths() if path not in submodules]
-        if left:
-            logger.warning("%s left conflicts in %s", tool, ", ".join(left))
-        return left
+    @staticmethod
+    def _file_conflicts(repo: GitRepo, submodules: list[str] | None = None) -> list[str]:
+        skip = set(submodules if submodules is not None else (m.path for m in repo.submodules))
+        return [path for path in repo.conflicted_paths() if path not in skip]
+
+    def _resolve_loop(self, repo: GitRepo, ours: str, theirs: str, submodules: list[str]) -> bool:
+        """Hand `repo`'s conflicted files (not submodule pointers) to the AI tool
+        until none are left. After each run that leaves some, ask whether to run
+        it again or re-check after fixing by hand; skipping stops. True when no
+        file conflict is left."""
+        tool: str | None = None
+        while True:
+            files = self._file_conflicts(repo, submodules)
+            if not files:
+                return True
+            if tool is None:
+                tool = self._pick_ai_tool()
+                if tool is None:
+                    return False
+            else:
+                logger.warning("%s: conflicts remain in %s", repo, ", ".join(files))
+                choice = self._chooser(f"{repo}: conflicts remain in {', '.join(files)}",
+                                       [f"Run {tool} again", "Re-check (I resolved them by hand)"])
+                if choice is None:
+                    return False
+                if choice == 1:
+                    continue
+            ai.run_tool(tool, ai.conflict_prompt(repo.workdir, ours, theirs, files, submodules),
+                        repo.workdir)
 
     def _pick_ai_tool(self) -> str | None:
+        """The AI tool to use; in "ask" mode the user picks once per run."""
         if self._ai is None:
             return None
         if self._ai != "ask":
             ai.tool_command(self._ai, "")  # raises ValueError for unknown names
             return self._ai
+        if self._asked_tool:
+            return self._picked_tool
         tools = ai.available_tools()
         if not tools:
             logger.info("No AI tool installed (%s); resolve by hand", ", ".join(ai.known_tools()))
             return None
         index = self._chooser("Conflicts remain. Resolve them with an AI tool?", tools)
-        return tools[index] if index is not None else None
+        self._asked_tool = True
+        self._picked_tool = tools[index] if index is not None else None
+        return self._picked_tool
 
     # ------------------------------------------------------- create_prs ---
 

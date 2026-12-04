@@ -359,13 +359,35 @@ def test_merge_refuses_when_a_changed_submodule_is_not_on_a_branch(ws: Workspace
     _assert_nothing_changed(ws, b1, s1, sub_branch="HEAD")
 
 
-def test_merge_refuses_when_the_submodule_merge_would_conflict(ws: Workspace):
+def test_merge_without_ai_stops_inside_a_conflicting_submodule_and_resumes(ws: Workspace):
     s1, s2, b1, b2 = _diverge_submodule(ws, sub_file="shared.txt")
 
     assert big(ws).merge("b2") is False
 
-    _assert_nothing_changed(ws, b1, s1)
-    assert git(ws.sub, "status", "--porcelain") == ""
+    assert head(ws.main) == b1, "the main repo is not touched yet"
+    assert not (ws.main / ".git" / "MERGE_HEAD").exists()
+    assert branch_of(ws.sub) == "b1"
+    assert git(ws.sub, "diff", "--name-only", "--diff-filter=U") == "shared.txt"
+
+    # resolve by hand (no commit) and run the same command again
+    (ws.sub / "shared.txt").write_text("both\n")
+    git(ws.sub, "add", "shared.txt")
+    assert big(ws).merge("b2") is True
+
+    _assert_merged_with_submodule(ws, s1, s2, b1, b2)
+    assert (ws.sub / "shared.txt").read_text() == "both\n"
+
+
+def test_merge_resumes_after_the_submodule_merge_was_committed_by_hand(ws: Workspace):
+    s1, s2, b1, b2 = _diverge_submodule(ws, sub_file="shared.txt")
+    assert big(ws).merge("b2") is False
+    (ws.sub / "shared.txt").write_text("both\n")
+    git(ws.sub, "commit", "-q", "-am", "resolved")
+
+    assert big(ws).merge("b2") is True
+
+    _assert_merged_with_submodule(ws, s1, s2, b1, b2)
+    assert "already contains" in git(ws.main, "log", "-1", "--format=%B")
 
 
 def test_merge_refuses_on_a_dirty_submodule(ws: Workspace):
@@ -510,14 +532,46 @@ def test_ai_tool_resolves_file_conflicts_and_merge_is_committed(ws: Workspace, f
     assert "not commit" in prompt.lower()
 
 
-def test_ai_tool_is_not_used_for_submodule_conflicts(ws: Workspace, fake_ai):
+def test_ai_tool_resolves_submodule_conflicts_and_main_message_lists_submodules(ws: Workspace, fake_ai):
     log = fake_ai()
     s1, s2, b1, b2 = _diverge_submodule(ws, sub_file="shared.txt")
 
-    assert BigRepo(ws.main, chooser=no_prompt, ai="fake-ai").merge("b2") is False
+    assert BigRepo(ws.main, chooser=no_prompt, ai="fake-ai").merge("b2") is True
 
-    _assert_nothing_changed(ws, b1, s1)
-    assert not log.exists()
+    _assert_merged_with_submodule(ws, s1, s2, b1, b2)
+    assert (ws.sub / "shared.txt").read_text() == "resolved by ai\n"
+    assert "shared.txt" in log.read_text()
+    message = git(ws.main, "log", "-1", "--format=%B")
+    assert message.startswith("Merge branch 'b2' into b1")
+    assert "Submodules:" in message
+    assert f"libs/sub: merged {s2[:10]} into b1, conflicts resolved in shared.txt" in message
+
+
+def test_ai_tool_resolves_submodule_and_main_conflicts_in_one_run(ws: Workspace, fake_ai):
+    fake_ai()
+    s1, s2, b1, b2 = _diverge_submodule(ws, sub_file="shared.txt", main_files=("ours\n", "theirs\n"))
+
+    assert BigRepo(ws.main, chooser=no_prompt, ai="fake-ai").merge("b2") is True
+
+    _assert_merged_with_submodule(ws, s1, s2, b1, b2)
+    assert (ws.main / "main.txt").read_text() == "resolved by ai\n"
+
+
+def test_ai_loop_rechecks_after_conflicts_are_fixed_by_hand(ws: Workspace, fake_ai):
+    fake_ai(resolve=False)
+    s1, s2, b1, b2 = _diverge_submodule(ws, sub_file="shared.txt")
+    asked: list[list[str]] = []
+
+    def fix_by_hand_then_recheck(prompt: str, options: list[str]) -> int | None:
+        asked.append(options)
+        (ws.sub / "shared.txt").write_text("by hand\n")
+        git(ws.sub, "add", "shared.txt")
+        return 1  # "Re-check (I resolved them by hand)"
+
+    assert BigRepo(ws.main, chooser=fix_by_hand_then_recheck, ai="fake-ai").merge("b2") is True
+
+    assert asked == [["Run fake-ai again", "Re-check (I resolved them by hand)"]]
+    _assert_merged_with_submodule(ws, s1, s2, b1, b2)
 
 
 def test_ai_tool_that_fixes_nothing_leaves_merge_in_progress(ws: Workspace, fake_ai):
@@ -526,9 +580,15 @@ def test_ai_tool_that_fixes_nothing_leaves_merge_in_progress(ws: Workspace, fake
     commit(ws.main, "main.txt", "theirs\n")
     git(ws.main, "checkout", "-q", "master")
     commit(ws.main, "main.txt", "ours\n")
+    runs_offered: list[str] = []
 
-    assert BigRepo(ws.main, chooser=no_prompt, ai="fake-ai").merge("feature") is False
+    def stop(prompt: str, options: list[str]) -> int | None:
+        runs_offered.append(options[0])
+        return None
 
+    assert BigRepo(ws.main, chooser=stop, ai="fake-ai").merge("feature") is False
+
+    assert runs_offered == ["Run fake-ai again"]
     assert (ws.main / ".git" / "MERGE_HEAD").exists()
     assert git(ws.main, "diff", "--name-only", "--diff-filter=U") == "main.txt"
 
