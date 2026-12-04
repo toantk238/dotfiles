@@ -1,3 +1,4 @@
 plugins/*
 flavors/*
 package.toml
+!plugins/copy-files.yazi
