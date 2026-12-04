@@ -3,8 +3,10 @@
 
 local get_paths = ya.sync(function()
 	local paths = {}
-	for _, url in pairs(cx.active.selected) do
-		paths[#paths + 1] = tostring(url)
+	-- `selected` yields File objects in newer yazi and Urls in older ones
+	for _, item in pairs(cx.active.selected) do
+		local ok, url = pcall(function() return item.url end)
+		paths[#paths + 1] = tostring(ok and url or item)
 	end
 	if #paths == 0 and cx.active.current.hovered then
 		paths[1] = tostring(cx.active.current.hovered.url)
