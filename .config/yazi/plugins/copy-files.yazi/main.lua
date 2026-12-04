@@ -23,14 +23,19 @@ local function notify(msg, level)
 end
 
 local function run(cmd, args, input)
-	local child, err = Command(cmd):arg(args):stdin(Command.PIPED):stdout(Command.NULL):stderr(Command.PIPED):spawn()
+	-- wl-copy/xclip fork a daemon that serves the clipboard and inherits our pipes,
+	-- so only stdin is piped: waiting on a piped stdout/stderr would never end.
+	local child, err = Command(cmd):arg(args):stdin(Command.PIPED):stdout(Command.NULL):stderr(Command.NULL):spawn()
 	if not child then
 		return false, tostring(err)
 	end
 	child:write_all(input)
 	child:flush()
-	local out = child:wait_with_output()
-	return out and out.status.success, out and out.stderr or "unknown error"
+	local status, werr = child:wait()
+	if not status then
+		return false, tostring(werr)
+	end
+	return status.success, cmd .. " exited with code " .. tostring(status.code)
 end
 
 return {
