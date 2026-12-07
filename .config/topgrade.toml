@@ -9,7 +9,7 @@ pre_sudo = true
 disable = ["containers", "uv"]
 
 # Steps that fail are just reported, no interactive "retry?" prompt
-no_retry = true
+ask_retry = false
 
 # Clean package caches / old versions after upgrading
 cleanup = true
