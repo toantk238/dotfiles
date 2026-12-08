@@ -18,6 +18,15 @@ if [ -z "$SSH_TTY" ]; then # not in an SSH session
   fi
 fi
 
+# SSH with a clipboard tunnel back to this machine's lemonade server (port 1234).
+# The remote end listens on 2490, not 1234, so it never collides with a lemonade
+# server the remote runs for itself; the `lemonade` wrapper in .functions.sh picks
+# 2490 inside SSH sessions. ExitOnForwardFailure: if 2490 is taken on the remote,
+# fail loudly instead of connecting with a dead clipboard.
+sshc() {
+  ssh -o ExitOnForwardFailure=yes -R 2490:127.0.0.1:1234 "$@"
+}
+
 ssh-reload() {
   eval "$(ssh-agent)" && ssh-add -D
 }

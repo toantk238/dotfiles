@@ -333,6 +333,28 @@ alias ssys="sudo systemctl"
 alias nv="nvim"
 alias docker-compose="handle_docker_compose"
 alias lc="lemonade copy --host=127.0.0.1 --trim-newline"
+
+# Inside an SSH session, send lemonade copy/paste through the `sshc` tunnel (2490,
+# see .ssh.sh) when it is open, so it reaches the machine we came from rather than a
+# lemonade server this remote may run on 1234. Otherwise use the config's port.
+# Check the listening sockets, never connect to test the port: a connection that
+# closes without sending a request wedges the lemonade server for good.
+_lemonade_tunnel_up() {
+  if osis Darwin; then
+    netstat -anp tcp 2>/dev/null | grep -qE '[.:]2490 .*LISTEN'
+  else
+    ss -Hltn 'sport = :2490' 2>/dev/null | grep -q .
+  fi
+}
+if exists lemonade; then
+  lemonade() {
+    if [ -n "$SSH_CONNECTION" ] && [ "$1" != server ] && _lemonade_tunnel_up; then
+      command lemonade --port=2490 "$@"
+    else
+      command lemonade "$@"
+    fi
+  }
+fi
 # alias glow="glow --pager"
 # macOS has a native `open`; only alias it where xdg-open exists
 if exists xdg-open; then
