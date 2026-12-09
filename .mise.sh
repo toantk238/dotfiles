@@ -23,6 +23,20 @@ fi
 
 eval "$(mise activate zsh)"
 
+# zsh completion (tasks too: `mise run keychain:<Tab>`, task flags/args from #USAGE).
+# Cached; regenerated when the mise binary is newer than the cache (i.e. after an upgrade).
+if [ -n "$ZSH_VERSION" ]; then
+  () {
+    local bin=${commands[mise]:A}
+    local cache=${XDG_CACHE_HOME:-$HOME/.cache}/mise/completion.zsh
+    if [[ ! -s $cache || $bin -nt $cache ]]; then
+      mkdir -p ${cache:h}
+      mise completion zsh >| $cache.tmp 2>/dev/null && command mv -f $cache.tmp $cache
+    fi
+    [[ -s $cache ]] && source $cache
+  }
+fi
+
 # bun
 [ -s "$HOME/.bun/_bun" ] && source "$HOME/.bun/_bun"
 export BUN_INSTALL="$HOME/.bun"
