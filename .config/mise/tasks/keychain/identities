@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+#MISE description="macOS: list identities (cert + private key) in a keychain, or in all searched keychains"
+#USAGE arg "[keychain]" help="Keychain name or path, e.g. login.keychain-db (default: whole search list)"
+#USAGE flag "-p --policy <policy>" help="Only identities valid for this policy, e.g. codesigning, ssl-client, smime"
+#USAGE flag "-a --all" help="Include invalid/expired identities (drop -v)"
+set -euo pipefail
+[ "$(uname)" = Darwin ] || { echo "keychain:identities: macOS only" >&2; exit 1; }
+
+args=()
+[ "${usage_all:-false}" = true ] || args+=(-v)
+[ -n "${usage_policy:-}" ] && args+=(-p "$usage_policy")
+[ -n "${usage_keychain:-}" ] && args+=("$usage_keychain")
+
+security find-identity "${args[@]}"

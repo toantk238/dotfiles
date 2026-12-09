@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+#MISE description="macOS: list keychains in the search list (default keychain marked)"
+#USAGE flag "-d --domain <domain>" default="user" help="Preference domain" {
+#USAGE   choices "user" "system" "common" "dynamic"
+#USAGE }
+set -euo pipefail
+[ "$(uname)" = Darwin ] || { echo "keychain:list: macOS only" >&2; exit 1; }
+
+default=$(security default-keychain -d "$usage_domain" | tr -d ' "')
+echo "Keychains ($usage_domain domain):"
+security list-keychains -d "$usage_domain" | tr -d ' "' | while read -r kc; do
+  if [ "$kc" = "$default" ]; then echo "* $kc"; else echo "  $kc"; fi
+done
