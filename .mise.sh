@@ -23,6 +23,9 @@ fi
 
 eval "$(mise activate zsh)"
 
+# `mise <task>` works too when the name isn't a mise subcommand; `mr` always runs a task.
+alias mr='mise run'
+
 # zsh completion (tasks too: `mise run keychain:<Tab>`, task flags/args from #USAGE).
 # Cached; regenerated when the mise binary is newer than the cache (i.e. after an upgrade).
 if [ -n "$ZSH_VERSION" ]; then
