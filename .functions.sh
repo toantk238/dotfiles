@@ -346,15 +346,26 @@ _lemonade_tunnel_up() {
     ss -Hltn 'sport = :2490' 2>/dev/null | grep -q .
   fi
 }
-if exists lemonade; then
-  lemonade() {
-    if [ -n "$SSH_CONNECTION" ] && [ "$1" != server ] && _lemonade_tunnel_up; then
-      command lemonade --port=2490 "$@"
-    else
-      command lemonade "$@"
-    fi
-  }
-fi
+# Are we in an SSH session? SSH logins auto-attach tmux (ssh_tmux), and a pane's
+# shell keeps the environment it started with: a pane opened before this SSH login
+# (or by a tmux server started locally) has no SSH_CONNECTION. tmux refreshes
+# SSH_CONNECTION in the session environment on every attach, so ask tmux for it.
+_lemonade_in_ssh() {
+  if [ -n "$TMUX" ]; then
+    tmux show-environment SSH_CONNECTION 2>/dev/null | grep -q '^SSH_CONNECTION='
+  else
+    [ -n "$SSH_CONNECTION" ]
+  fi
+}
+# Defined unconditionally: lemonade may join PATH after this file is sourced
+# (mise, ~/bin), and without the wrapper `lc` would hit the remote's own server.
+lemonade() {
+  if [ "$1" != server ] && _lemonade_in_ssh && _lemonade_tunnel_up; then
+    command lemonade --port=2490 "$@"
+  else
+    command lemonade "$@"
+  fi
+}
 # alias glow="glow --pager"
 # macOS has a native `open`; only alias it where xdg-open exists
 if exists xdg-open; then
