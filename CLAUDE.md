@@ -15,13 +15,15 @@ This is a personal dotfiles repository containing shell configurations, developm
 gittool sync [path]                 # init submodules, attach detached ones to the main branch
 gittool verify_before_push [path]   # clean trees + every submodule commit exists on a remote
 gittool merge [path] -b <branch> [--ai TOOL|--no-ai]
-#   ff / merge commit. Conflicting submodule pointers keep OURS so the merge commits
-#   fast; then each such submodule gets THEIR branch of the same name (fallback: the
-#   recorded commit) merged into our branch, recorded as a follow-up commit.
+#   Submodules first: validate every changed submodule (clean, has their commit) before
+#   touching anything; then per submodule checkout a branch at their commit / fast-forward /
+#   keep / merge into its branch; then merge the main repo recording those commits
+#   (message lists each submodule). Re-run after resolving by hand to resume.
 #   File conflicts: interactive --ai TOOL (claude, agy, or GITTOOL_AI_TOOLS names) opens
 #   in a tmux split / kitty / gnome-terminal / xterm (GITTOOL_TERMINAL=... or inline)
 #   with a prepared prompt; exit the tool and gittool commits. Default: ask when a tty.
-gittool resolve_conflicts [path] [--ai TOOL|--no-ai]   # resume: commit + deferred submodule merges
+gittool resolve_conflicts [path] [--ai TOOL|--no-ai]   # finish a main-repo merge stopped on conflicts
+gittool create_prs [path] [--push] [--base B] [-n] ...  # gh PRs for unmerged submodule branches
 gittool checkout_default [path] [--repos-json F] [-n] [--no-fetch]
 #   each submodule -> its default branch (repos.json default_branch, else origin/HEAD...),
 #   only when that branch already has HEAD's code (ancestor, or merge would be a no-op = squash)
@@ -79,7 +81,9 @@ uv add --project git <pkg>
   - `repo.py`: `GitRepo` wrapper over one `pygit2.Repository` (branch attach, merge/fast-forward, conflict snapshot, submodule update)
   - `ai.py`: AI tool registry (claude, agy, `GITTOOL_AI_TOOLS`), conflict prompt, terminal launcher
   - `utils.py`: branch/status helpers and the interactive `Chooser` (injectable for tests)
-  - Deferred submodule merges persist in `.git/gittool-pending-submodules.json` between runs
+  - `github.py`: `gh` CLI wrapper for `create_prs`; `completion.py`: zsh completion from argparse
+  - No state file: resuming relies on merges left in progress in the submodules / main repo
+  - Full docs: `git/README.md` (usage) and `git/AGENTS.md` (internals, invariants, testing)
   - `log.py`: Logging (`LOG_LEVEL`, `GITTOOL_LOG_FILE` env vars)
 - **`tests/`**: pytest suite; fixtures in `conftest.py` build bare remotes + a recursive clone
 - **Deps**: `pyproject.toml` + `uv.lock` (no PyInstaller build anymore)
