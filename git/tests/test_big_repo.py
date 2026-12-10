@@ -460,6 +460,95 @@ def test_merge_fast_forwards_the_current_submodule_branch_when_no_branch_is_at_t
     assert git(ws.main, "status", "--porcelain") == ""
 
 
+def test_merge_checks_out_and_fast_forwards_the_branch_between_a_detached_submodule_and_theirs(
+        ws: Workspace):
+    s1, s2, b2 = _sub_ahead_on_b2(ws)
+    ws.publish_sub_branch("b2", "three.txt", "3\n", start="b2")  # b2 moved past s2
+    git(ws.sub, "fetch", "-q", "origin")
+    git(ws.sub, "checkout", "-q", "--detach", s1)  # local master is at s1, behind s2
+
+    assert big(ws).merge("b2") is True
+
+    assert head(ws.sub) == s2 and branch_of(ws.sub) == "master"
+    assert (ws.sub / "two.txt").read_text() == "2\n"
+    assert git(ws.sub, "status", "--porcelain") == ""
+    assert head(ws.main) == b2
+    assert git(ws.main, "status", "--porcelain") == ""
+
+
+def test_merge_asks_which_branch_to_fast_forward_when_several_match(ws: Workspace):
+    s1, s2, b2 = _sub_ahead_on_b2(ws)
+    ws.publish_sub_branch("b2", "three.txt", "3\n", start="b2")
+    git(ws.sub, "fetch", "-q", "origin")
+    git(ws.sub, "branch", "-q", "other", s1)  # master and other both sit at s1
+    git(ws.sub, "checkout", "-q", "--detach", s1)
+    asked: list[list[str]] = []
+
+    def pick_other(prompt: str, options: list[str]) -> int:
+        asked.append(options)
+        return options.index("other")
+
+    assert big(ws, chooser=pick_other).merge("b2") is True
+
+    assert sorted(asked[0]) == ["master", "other"]
+    assert head(ws.sub) == s2 and branch_of(ws.sub) == "other"
+    assert git(ws.sub, "rev-parse", "master") == s1, "the branch not picked stays put"
+
+
+def test_merge_fast_forwards_a_detached_submodule_when_no_branch_matches(ws: Workspace):
+    # d (sub HEAD) and d2 (recorded on main's b2) sit on no branch at all
+    git(ws.sub_dev, "checkout", "-q", "--detach", "master")
+    d = commit(ws.sub_dev, "d.txt", "d\n")
+    d2 = commit(ws.sub_dev, "d2.txt", "d2\n")
+    git(ws.sub_dev, "push", "-q", "origin", f"{d2}:refs/heads/tmp")
+    git(ws.main, "checkout", "-q", "-b", "b2")
+    ws.point_sub_at(d2)
+    git(ws.main, "commit", "-q", "-m", "main: sub -> d2")
+    b2 = head(ws.main)
+    git(ws.main, "checkout", "-q", "master")
+    git(ws.sub_dev, "push", "-q", "origin", ":tmp")
+    git(ws.sub, "fetch", "-q", "--prune", "origin")
+    git(ws.sub, "checkout", "-q", "--detach", d)
+
+    assert big(ws).merge("b2") is True
+
+    assert head(ws.sub) == d2 and branch_of(ws.sub) == "HEAD"
+    assert (ws.sub / "d2.txt").read_text() == "d2\n"
+    assert git(ws.sub, "status", "--porcelain") == ""
+    assert head(ws.main) == b2
+    assert git(ws.main, "status", "--porcelain") == ""
+
+
+def test_merge_refuses_a_detached_submodule_that_diverged_from_their_commit(ws: Workspace):
+    s1, s2, b2 = _sub_ahead_on_b2(ws)
+    ws.publish_sub_branch("b2", "three.txt", "3\n", start="b2")  # no branch at s2
+    git(ws.sub, "fetch", "-q", "origin")
+    git(ws.sub, "checkout", "-q", "--detach", s1)
+    local = commit(ws.sub, "local.txt", "l\n")  # detached and diverged
+
+    assert big(ws).merge("b2") is False
+
+    assert head(ws.sub) == local and head(ws.main) != b2
+
+
+def test_merge_fast_forwarding_the_checked_out_submodule_branch_updates_its_files(ws: Workspace):
+    s1 = head(ws.sub)
+    s2 = ws.publish_sub_branch("master", "sub.txt", "v2\n")  # origin/master edits a tracked file
+    git(ws.main, "checkout", "-q", "-b", "b2")
+    ws.point_sub_at(s2)
+    git(ws.main, "commit", "-q", "-m", "main: sub -> s2")
+    git(ws.main, "checkout", "-q", "master")
+    git(ws.sub, "checkout", "-q", "master")  # local master, checked out, still at s1
+    assert head(ws.sub) == s1 and (ws.sub / "sub.txt").read_text() == "v1\n"
+
+    assert big(ws).merge("b2") is True
+
+    assert head(ws.sub) == s2 and branch_of(ws.sub) == "master"
+    assert (ws.sub / "sub.txt").read_text() == "v2\n"
+    assert git(ws.sub, "status", "--porcelain") == "", "index and files follow the new tip"
+    assert git(ws.main, "status", "--porcelain") == ""
+
+
 def test_merge_ignores_detached_submodules_the_merge_does_not_touch(ws: Workspace):
     git(ws.main, "checkout", "-q", "-b", "feature")
     tip = commit(ws.main, "feat.txt", "x\n")

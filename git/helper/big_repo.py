@@ -206,6 +206,15 @@ class BigRepo:
                 if checkout is not None:
                     plan.append(_SubStep(path, sub, theirs, "checkout", checkout))
                     continue
+                if sub.current_branch is None:
+                    # no branch at their commit: fast-forward one between HEAD and it,
+                    # else nothing to merge anyway, so move the detached HEAD
+                    behind = sub.branch_to_fast_forward(theirs, preferred, self._chooser)
+                    if behind is not None:
+                        plan.append(_SubStep(path, sub, theirs, "checkout", behind))
+                    else:
+                        plan.append(_SubStep(path, sub, theirs, "fast-forward"))
+                    continue
             if sub.current_branch is None:
                 problems.append(f"{path}: detached at {str(sub.head_id)[:10]}, not on a branch "
                                 "(run `gittool sync` or check one out)")
@@ -231,6 +240,11 @@ class BigRepo:
             if not sub.check_out_at(step.checkout, theirs):
                 raise RuntimeError(f"Submodule {path}: could not check out {name}")
             return f"{path}: checked out {sub.current_branch} at {short}"
+        if step.action == "fast-forward":
+            logger.info("Submodule %s: no branch at %s (recorded on %s), fast-forwarding the "
+                        "detached HEAD", path, short, branch)
+            sub.merge_commit(theirs, "")  # a fast-forward: never commits, never conflicts
+            return f"{path}: fast-forwarded detached HEAD to {short}"
         into = sub.current_branch
         if step.action == "keep":
             logger.info("Submodule %s: %s already contains %s", path, into, short)

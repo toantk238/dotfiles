@@ -38,8 +38,9 @@ def build_parser() -> argparse.ArgumentParser:
     command("verify_before_push", "fail unless every repo is clean and submodule commits are pushed")
     merge = command("merge", "merge a branch, submodules first: a changed submodule checks out the "
                              "branch at the target's recorded commit when that commit contains its "
-                             "own, else must be on a branch (or nothing is merged) and merges that "
-                             "commit; conflicts in submodules and then the main repo go to an AI "
+                             "own (a detached one with no branch there checks out and fast-forwards a "
+                             "branch between it and that commit, else just moves), else must "
+                             "be on a branch (or nothing is merged) and merges that commit; conflicts in submodules and then the main repo go to an AI "
                              "tool until none are left; the main merge commit lists each submodule. "
                              "Re-run after resolving by hand to resume")
     merge.add_argument("-b", "--branch", required=True, help="local or remote branch, e.g. origin/dev")

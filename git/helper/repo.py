@@ -11,8 +11,8 @@ from pygit2 import Branch, Commit, GitError, IndexEntry, Oid, Repository, Submod
 from pygit2.enums import FileMode, MergeAnalysis
 
 from .log import logger
-from .utils import (Chooser, branches_pointing_at, changed_paths, current_branch, is_remote_branch,
-                    local_name, remote_branches_containing)
+from .utils import (Chooser, all_branches, branches_pointing_at, changed_paths, current_branch,
+                    is_remote_branch, local_name, remote_branches_containing)
 
 
 FETCH_JOBS = 8  # `git fetch -j`: parallel remotes / submodules
@@ -162,8 +162,23 @@ class GitRepo:
             return None
         return self._pick_branch(candidates, preferred, chooser, oid)
 
+    def branch_to_fast_forward(self, oid: Oid, preferred: str | None,
+                               chooser: Chooser) -> Branch | None:
+        """A branch whose tip lies between HEAD and `oid` (contains HEAD, is contained in
+        `oid`), so `check_out_at` can fast-forward it to `oid` without losing anything.
+        Older branches merged long ago are not candidates. Picked like `branch_at`."""
+        head = self.head_id
+        candidates = [b for b in self._dedupe(all_branches(self._repo))
+                      if (tip := b.peel(Commit).id) != oid
+                      and self.contains(tip, head) and self.contains(oid, tip)
+                      and self._can_land_on(b, oid)]
+        if not candidates:
+            return None
+        return self._pick_branch(candidates, preferred, chooser, oid)
+
     def check_out_at(self, branch: Branch, oid: Oid) -> bool:
-        """Check out `branch` (from `branch_at`) so HEAD ends on a local branch at `oid`."""
+        """Check out `branch` (from `branch_at` or `branch_to_fast_forward`) so HEAD
+        ends on a local branch at `oid`."""
         ok = self._checkout_existing_or_tracking(branch, oid)
         if ok:
             self.update_submodules()
@@ -197,9 +212,11 @@ class GitRepo:
         return list(by_name.values())
 
     def _checkout_existing_or_tracking(self, branch: Branch, tip: Oid) -> bool:
-        """Check out `branch`, whose tip is `tip`; a remote-tracking one becomes a
-        local branch at `tip` (created, or fast-forwarded when strictly behind)."""
-        if not is_remote_branch(branch):
+        """Check out `branch` so HEAD ends on a local branch at `tip`: a local branch
+        behind `tip` is fast-forwarded; a remote-tracking one becomes a local branch at
+        `tip` (created, or fast-forwarded when strictly behind)."""
+        remote = is_remote_branch(branch)
+        if not remote and branch.peel(Commit).id == tip:
             self._repo.checkout(branch)
             logger.info("%s: now on branch %s", self, branch.shorthand)
             return True
@@ -212,12 +229,16 @@ class GitRepo:
                 logger.warning("%s: local branch %s has commits not in %s (at %s), not touching it",
                                self, name, str(tip)[:10], str(old_tip)[:10])
                 return False
-            # strictly behind: fast-forward it to the tip, nothing is lost
+            # strictly behind: fast-forward it to the tip, nothing is lost. Update the
+            # files while HEAD still names the old commit: moving the branch first would,
+            # when it is the checked-out one, make the safe checkout see the old files as
+            # local edits and keep them.
+            self._repo.checkout_tree(self._repo[tip].peel(Commit))
             existing.set_target(tip, f"gittool: fast-forward {name} to {branch.shorthand}")
             local = self._repo.branches.local[name]
-            if local.upstream is None:
+            if remote and local.upstream is None:
                 local.upstream = branch
-            self._repo.checkout(local)
+            self._repo.set_head(local.name)
             logger.info("%s: fast-forwarded branch %s from %s to %s", self, name, str(old_tip)[:10],
                         str(tip)[:10])
             return True
