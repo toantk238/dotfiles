@@ -41,23 +41,30 @@ bindkey -M vicmd '\es' sesh-sessions
 bindkey -M viins '\es' sesh-sessions
 
 # The session name sesh derives for <dir>: git root basename + subpath, else the
-# dir basename; tmux can't have . or : in a name, so they become _.
+# dir basename.
 _sesh_dir_name() {
-  local dir=$1 root name
+  local dir=$1 root
   root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)
   if [[ -n "$root" ]]; then
-    name="${root:t}${dir#$root}"
+    print -r -- "${root:t}${dir#$root}"
   else
-    name="${dir:t}"
+    print -r -- "${dir:t}"
   fi
-  print -r -- "${${name//./_}//:/_}"
+}
+
+# Id ($N) of the tmux session named exactly <name>, empty if there is none.
+# Looked up in the list and used as the target, because tmux 3.8a+ keeps . and :
+# in session names and then reads -t "=a.b" as session a, pane b.
+_sesh_tmux_id() {
+  tmux list-sessions -F "#{session_id}"$'\t'"#S" 2>/dev/null |
+    awk -F'\t' -v n="$1" '$2 == n { print $1; exit }'
 }
 
 # Open a session for <target> even if one already exists, as name-2, name-3, ...
 # <target>: tmux session name, configured sesh session name or dir (default: cwd).
 # Only a first session goes through sesh, so suffixed ones skip startup_command.
 _sesh_new() {
-  local target="${1:-.}" tab=$'\t' row base dir name n=2
+  local target="${1:-.}" tab=$'\t' row base safe dir name id n=2
   row=$({
     tmux list-sessions -F "#S${tab}#{session_path}" 2>/dev/null
     sesh list -c --format "{name}${tab}{path}"
@@ -74,20 +81,27 @@ _sesh_new() {
     return 1
   fi
 
-  if ! tmux has-session -t "=$base" 2>/dev/null; then
+  # Older tmux stores . and : as _, newer tmux keeps them: accept either form.
+  id=$(_sesh_tmux_id "$base")
+  if [[ -z "$id" ]]; then
+    safe="${${base//./_}//:/_}"
+    id=$(_sesh_tmux_id "$safe")
+    [[ -n "$id" ]] && base="$safe"
+  fi
+  if [[ -z "$id" ]]; then
     sesh connect "$target"
     return
   fi
 
   name="$base-$n"
-  while tmux has-session -t "=$name" 2>/dev/null; do
+  while [[ -n "$(_sesh_tmux_id "$name")" ]]; do
     name="$base-$((++n))"
   done
-  tmux new-session -d -s "$name" -c "$dir" || return
+  id=$(tmux new-session -d -P -F '#{session_id}' -s "$name" -c "$dir") || return
   if [[ -n "$TMUX" ]]; then
-    tmux switch-client -t "=$name"
+    tmux switch-client -t "$id"
   else
-    tmux attach-session -t "=$name"
+    tmux attach-session -t "$id"
   fi
 }
 
