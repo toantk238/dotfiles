@@ -341,7 +341,9 @@ alias lc="lemonade copy --host=127.0.0.1 --trim-newline"
 # closes without sending a request wedges the lemonade server for good.
 _lemonade_tunnel_up() {
   if osis Darwin; then
-    netstat -anp tcp 2>/dev/null | grep -qE '[.:]2490 .*LISTEN'
+    # Not netstat: since macOS 27 it no longer lists TCP sockets at all. The
+    # forwarding sshd-session runs as us, so lsof sees it without root.
+    lsof -nP -iTCP:2490 -sTCP:LISTEN >/dev/null 2>&1
   else
     ss -Hltn 'sport = :2490' 2>/dev/null | grep -q .
   fi
