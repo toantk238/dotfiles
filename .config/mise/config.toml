@@ -8,6 +8,7 @@ go = "1.27.3"
 ruby = "3.4.11"
 helm = "4"
 imagemagick = "7.1.2_31"
+pnpm = "12"
 
 [settings]
 # Honour .nvmrc / .node-version / .ruby-version files in projects, like nvm/rvm did
