@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+#MISE description="Free Docker disk: k3d registry tags, k3s node images, build cache, dangling images (dry run unless --yes)"
+#USAGE flag "-y --yes" help="Actually delete. Without it, only print what would be removed"
+#USAGE flag "-k --keep <n>" default="5" help="Registry: newest tags to keep per repository (tags the cluster uses are always kept)"
+#USAGE flag "-o --only <step>" var=#true help="Run only this step (repeatable). Default: every step but volumes" {
+#USAGE   choices "registry" "k3s" "buildx" "images" "volumes"
+#USAGE }
+#USAGE flag "--volumes" help="Also remove volumes no container uses, named ones included (their data is lost)"
+#USAGE flag "-r --registry <container>" help="Registry container to clean (default: every running k3d registry)"
+#USAGE complete "container" run="docker ps --format '{{.Names}}' 2>/dev/null || true"
+#USAGE flag "-v --verbose" help="List every registry tag that would be deleted"
+set -euo pipefail
+# bash 3.2 compatible (macOS /bin/bash): no associative arrays, no mapfile.
+
+command -v docker >/dev/null || { echo "docker:clean: docker not found" >&2; exit 1; }
+docker info >/dev/null 2>&1 || { echo "docker:clean: docker daemon not reachable" >&2; exit 1; }
+
+apply=${usage_yes:-false}
+keep=${usage_keep:-5}
+verbose=${usage_verbose:-false}
+case $keep in '' | *[!0-9]* | 0) echo "docker:clean: --keep must be a number >= 1" >&2; exit 1 ;; esac
+
+# --only arrives as a space separated (possibly quoted) list
+steps=$(printf '%s' "${usage_only:-}" | tr -d "'\"" | tr ',' ' ')
+if [ -z "$steps" ]; then
+  steps="registry k3s buildx images"
+  [ "${usage_volumes:-false}" = true ] && steps="$steps volumes"
+fi
+has_step() { case " $steps " in *" $1 "*) return 0 ;; esac; return 1; }
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+head_() { printf '\n== %s\n' "$*"; }
+human() { awk -v k="$1" 'BEGIN { split("KB MB GB TB", u); i = 1; while (k >= 1024 && i < 4) { k /= 1024; i++ } printf "%.1f %s", k, u[i] }'; }
+k3d_nodes() { # running k3d containers with the given roles
+  local role
+  for role in "$@"; do docker ps --filter "label=k3d.role=$role" --format '{{.Names}}'; done
+}
+
+# ---------------------------------------------------------------- registry
+# Registry storage root inside the container (registry:2 and registry:3 default).
+REG_ROOT=/var/lib/registry/docker/registry/v2
+
+# Every image the k3d clusters reference, one "name:tag" per line. Fails when a
+# running cluster can't be asked, so tags in use are never guessed.
+cluster_images() {
+  local node raw
+  raw=$(for node in $(k3d_nodes server); do
+    docker exec "$node" kubectl get pods,deploy,sts,ds,cronjob,job,rs -A -o jsonpath='{..image}' || exit 1
+    echo
+  done) || return 1
+  printf '%s\n' "$raw" | tr ' ' '\n' | sed -e 's/@sha256:.*//' -e '/^$/d' |
+    awk '{ if ($0 !~ /:[^\/]*$/) $0 = $0 ":latest"; print }' | sort -u
+}
+
+# Removes manifest revisions that no remaining tag points at (directly, or as a
+# child of a multi-arch index / attestation), so a plain garbage-collect can
+# drop their blobs. `registry garbage-collect --delete-untagged` is not used:
+# on registry 2.x it also deletes the per-platform manifests of tagged indexes.
+# $1 = storage root, $2 = apply|dry. Prints the number of orphaned revisions.
+REVISION_PRUNE='
+cd "$1" || exit 1
+n=0
+live=/tmp/.live.$$
+for m in $(find repositories -type d -name _manifests); do
+  : > $live
+  for l in "$m"/tags/*/current/link; do
+    [ -f "$l" ] || continue
+    d=$(cat "$l"); d=${d#sha256:}
+    echo "$d" >> $live
+    f=blobs/sha256/${d%${d#??}}/$d/data
+    [ -f "$f" ] || continue
+    for c in $(grep -o "sha256:[a-f0-9]\{64\}" "$f" | cut -d: -f2); do
+      echo "$c" >> $live
+      # a child that is itself a manifest of this repo (nested index)
+      if [ -d "$m/revisions/sha256/$c" ]; then
+        g=blobs/sha256/${c%${c#??}}/$c/data
+        [ -f "$g" ] && grep -o "sha256:[a-f0-9]\{64\}" "$g" | cut -d: -f2 >> $live
+      fi
+    done
+  done
+  for r in "$m"/revisions/sha256/*; do
+    [ -d "$r" ] || continue
+    if ! grep -qx "${r##*/}" $live; then
+      n=$((n + 1))
+      [ "$2" = apply ] && rm -rf "$r"
+    fi
+  done
+done
+rm -f $live
+echo $n
+'
+
+clean_registry() {
+  local reg=$1 listing doomed ndoomed orphans before after freed
+  if ! docker exec "$reg" test -d "$REG_ROOT/repositories"; then
+    echo "  $reg: no repositories, nothing to do"
+    return 0
+  fi
+  before=$(docker exec "$reg" du -sk "$REG_ROOT" | awk '{print $1}')
+  echo "  $reg: $(human "$before") stored"
+
+  # "<mtime> ./<repo>/_manifests/tags/<tag>/current/link", newest first
+  listing=$(docker exec "$reg" sh -c "cd $REG_ROOT/repositories && find . -path '*/_manifests/tags/*/current/link' -exec stat -c '%Y %n' {} +" | sort -rn)
+  doomed=$(printf '%s\n' "$listing" | awk -v keep="$keep" -v inuse="$tmp/inuse" '
+    BEGIN {
+      # a cluster ref protects every repo it could name: host/a/b:t -> a/b:t, b:t
+      while ((getline l < inuse) > 0) { used[l] = 1; while ((i = index(l, "/")) > 0) { l = substr(l, i + 1); used[l] = 1 } }
+    }
+    NF {
+      p = $2; sub(/^\.\//, "", p); sub(/\/current\/link$/, "", p)
+      i = index(p, "/_manifests/tags/"); repo = substr(p, 1, i - 1); tag = substr(p, i + 17)
+      if (++seen[repo] <= keep || used[repo ":" tag]) next
+      print repo, tag
+    }')
+  ndoomed=$(printf '%s' "$doomed" | grep -c . || true)
+
+  printf '%s\n' "$listing" | awk -v doomed="$doomed" -v verbose="$verbose" '
+    BEGIN { n = split(doomed, d, "\n"); for (i = 1; i <= n; i++) { split(d[i], f, " "); del[f[1]]++; tags[f[1]] = tags[f[1]] " " f[2] } }
+    NF { p = $2; sub(/^\.\//, "", p); i = index(p, "/_manifests/tags/"); total[substr(p, 1, i - 1)]++ }
+    END {
+      for (r in total) if (del[r]) {
+        # "<repo>\t<line no>\t<text>" so the sort keeps the tags under their repo
+        printf "%s\t0\t    %-32s delete %3d of %3d tags\n", r, r, del[r], total[r]
+        if (verbose == "true") { m = split(tags[r], t, " "); for (j = 1; j <= m; j++) printf "%s\t%d\t      %s\n", r, j, t[j] }
+      }
+    }' | sort -t "$(printf '\t')" -k1,1 -k2,2n | cut -f3-
+
+  if [ "$apply" != true ]; then
+    orphans=$(docker exec -i "$reg" sh -s "$REG_ROOT" dry <<<"$REVISION_PRUNE")
+    echo "    would delete $ndoomed tags (keeping newest $keep per repo + tags in use); $orphans untagged manifests already orphaned"
+    return 0
+  fi
+
+  if [ "$ndoomed" -gt 0 ]; then
+    printf '%s\n' "$doomed" | docker exec -i "$reg" sh -c "cd $REG_ROOT/repositories && while read -r r t; do rm -rf \"./\$r/_manifests/tags/\$t\"; done"
+  fi
+  orphans=$(docker exec -i "$reg" sh -s "$REG_ROOT" apply <<<"$REVISION_PRUNE")
+  echo "    deleted $ndoomed tags, $orphans untagged manifests; garbage collecting blobs..."
+  docker exec "$reg" sh -c 'for c in /etc/docker/registry/config.yml /etc/distribution/config.yml; do
+      [ -f "$c" ] && exec registry garbage-collect "$c"; done; echo "no registry config found" >&2; exit 1' >"$tmp/gc.log" 2>&1 ||
+    { tail -n 5 "$tmp/gc.log" >&2; echo "    garbage-collect failed" >&2; return 1; }
+  # the registry caches blob descriptors in memory; restart so it forgets the deleted ones
+  docker restart "$reg" >/dev/null
+  after=$(docker exec "$reg" du -sk "$REG_ROOT" | awk '{print $1}')
+  freed=$((before - after))
+  echo "    freed $(human "$freed"), $(human "$after") left"
+}
+
+step_registry() {
+  head_ "registry: old image tags"
+  local regs reg
+  regs=${usage_registry:-$(k3d_nodes registry)}
+  [ -n "$regs" ] || { echo "  no running k3d registry (pass --registry <container> for another one)"; return 0; }
+  if ! cluster_images >"$tmp/inuse"; then
+    echo "  skipped: a k3d cluster is running but could not be asked which images it uses" >&2
+    return 0
+  fi
+  for reg in $regs; do clean_registry "$reg"; done
+}
+
+# -------------------------------------------------------------------- k3s
+step_k3s() {
+  head_ "k3s nodes: images no pod uses"
+  local nodes node n
+  nodes=$(k3d_nodes server agent)
+  [ -n "$nodes" ] || { echo "  no running k3d node"; return 0; }
+  for node in $nodes; do
+    if [ "$apply" = true ]; then
+      n=$(docker exec "$node" crictl rmi --prune 2>/dev/null | grep -c '^Deleted' || true)
+      echo "  $node: removed $n images"
+    else
+      n=$(docker exec "$node" crictl images -q 2>/dev/null | grep -c . || true)
+      echo "  $node: $n images, $(docker exec "$node" sh -c 'du -sh /var/lib/rancher/k3s/agent/containerd 2>/dev/null | cut -f1') on disk; would run crictl rmi --prune"
+    fi
+  done
+}
+
+# ----------------------------------------------------------------- buildx
+step_buildx() {
+  head_ "build cache"
+  local builders b
+  # only builders already running: pruning a stopped one would boot it first
+  # (ls prints a status-less row per builder and one row per node; keep the builder name)
+  builders=$(docker buildx ls --format '{{.Builder.Name}} {{.Status}}' 2>/dev/null | awk '$2 == "running" {print $1}' | sort -u || true)
+  if [ -z "$builders" ]; then
+    if [ "$apply" = true ]; then docker builder prune -af | tail -n 1; else echo "  would run docker builder prune -af"; fi
+    return 0
+  fi
+  for b in $builders; do
+    if [ "$apply" = true ]; then
+      echo "  $b: $(docker buildx prune --builder "$b" -af 2>&1 | tail -n 1)"
+    else
+      echo "  $b: $(docker buildx du --builder "$b" 2>/dev/null | awk '/^Total:/ {print $2}') cached; would run docker buildx prune -af"
+    fi
+  done
+}
+
+# ----------------------------------------------------------------- images
+step_images() {
+  head_ "dangling images"
+  if [ "$apply" = true ]; then
+    docker image prune -f | tail -n 1
+  else
+    echo "  $(docker images -qf dangling=true | grep -c . || true) dangling images; would run docker image prune -f"
+  fi
+}
+
+# ---------------------------------------------------------------- volumes
+step_volumes() {
+  head_ "volumes no container uses"
+  local vols
+  vols=$(docker volume ls -qf dangling=true)
+  [ -n "$vols" ] || { echo "  none"; return 0; }
+  if [ "$apply" = true ]; then
+    # -a (named volumes too) needs Docker 23+
+    { docker volume prune -af 2>/dev/null || docker volume prune -f; } | tail -n 1
+  else
+    printf '%s\n' "$vols" | sed 's/^/  would remove /'
+  fi
+}
+
+[ "$apply" = true ] || echo "DRY RUN: nothing is deleted. Re-run with --yes to apply."
+for s in registry k3s buildx images volumes; do
+  if has_step "$s"; then "step_$s"; fi
+done
+if [ "$apply" = true ]; then
+  head_ "docker system df"
+  docker system df
+fi
