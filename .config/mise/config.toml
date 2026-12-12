@@ -9,6 +9,8 @@ ruby = "3.4.11"
 helm = "4"
 imagemagick = "7.1.2_31"
 pnpm = "12"
+codegraph = "1.6.7"
+code-review-graph = "2.4.0"
 
 [settings]
 # Honour .nvmrc / .node-version / .ruby-version files in projects, like nvm/rvm did
