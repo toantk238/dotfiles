@@ -4,12 +4,15 @@
 _sesh_pick() {
   local tab=$'\t' selected
   # Inside tmux line 1 is the session we're in: keep it on top, start on line 2.
+  # --no-sort: filter but keep sesh's order (running tmux sessions first) while
+  # typing, instead of re-ranking by match score.
   local -a extra=()
   [[ -n "$TMUX" ]] && extra=(--bind 'load:pos(2)')
   selected=$(sesh list -d --format "{source}${tab}{name}" |
     awk -F'\t' -v OFS='\t' '{ print ($1 == "tmux" ? "\033[32m●\033[0m" : " "), $2 }' |
     fzf \
       --ansi \
+      --no-sort \
       --delimiter '\t' \
       --nth 2 \
       --tabstop 2 \
