@@ -3,7 +3,8 @@ if exists delta; then
   export GIT_PAGER='delta --side-by-side -w ${FZF_PREVIEW_COLUMNS:-$COLUMNS}'
 fi
 
-if exists gittool; then
+# gittool runs itself through `uv run` (which creates git/.venv), so skip it without uv.
+if exists gittool && exists uv; then
   alias gst2="gittool verify_before_push ."
 
   # zsh completion = `eval "$(gittool completion zsh)"`, cached so new shells skip
