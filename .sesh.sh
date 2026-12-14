@@ -3,13 +3,23 @@
 # field so the marker never reaches `sesh preview` or `sesh connect`.
 _sesh_pick() {
   local tab=$'\t' selected
-  # Inside tmux line 1 is the session we're in: keep it on top, start on line 2.
-  # --no-sort: filter but keep sesh's order (running tmux sessions first) while
-  # typing, instead of re-ranking by match score.
+  # Order: the session we're in (inside tmux; cursor starts on line 2), then the
+  # other running sessions A-Z (case-insensitive), then config/zoxide entries in
+  # sesh's order. Each line gets a "group<TAB>key" prefix for sort, cut drops it.
+  # --no-sort: filter but keep that order while typing, instead of re-ranking
+  # by match score.
   local -a extra=()
-  [[ -n "$TMUX" ]] && extra=(--bind 'load:pos(2)')
+  local current=
+  if [[ -n "$TMUX" ]]; then
+    extra=(--bind 'load:pos(2)')
+    current=$(tmux display-message -p '#S' 2>/dev/null)
+  fi
   selected=$(sesh list -d --format "{source}${tab}{name}" |
-    awk -F'\t' -v OFS='\t' '{ print ($1 == "tmux" ? "\033[32m●\033[0m" : " "), $2 }' |
+    awk -F'\t' -v OFS='\t' -v cur="$current" '
+      $1 == "tmux" { print ($2 == cur ? 0 : 1), tolower($2), "\033[32m●\033[0m", $2; next }
+      { print 2, sprintf("%09d", NR), " ", $2 }' |
+    LC_ALL=C sort -t "$tab" -k1,1n -k2,2 |
+    cut -f3- |
     fzf \
       --ansi \
       --no-sort \
