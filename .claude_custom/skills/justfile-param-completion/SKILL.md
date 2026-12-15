@@ -1,6 +1,6 @@
 ---
 name: justfile-param-completion
-description: How zsh Tab-completion of just recipe parameters works in this user's setup (dotfiles .just.sh + just-complete-param). Use when adding or renaming Justfile recipe parameters, when a recipe argument should complete to files/dirs/fixed values, or when debugging `just <recipe> <Tab>`.
+description: For workspaces other than WhoIsIt (WhoIsIt uses mise tasks, see mise-task-completion): how zsh Tab-completion of just recipe parameters works in this user's setup (dotfiles .just.sh + just-complete-param). Use when adding or renaming Justfile recipe parameters, when a recipe argument should complete to files/dirs/fixed values, or when debugging `just <recipe> <Tab>`.
 ---
 
 # Typed completion for Justfile recipe parameters
