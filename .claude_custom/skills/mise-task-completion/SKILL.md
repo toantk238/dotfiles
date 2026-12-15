@@ -46,7 +46,7 @@ which only serves Justfile workspaces).
 ## Rules
 
 - Raw words that start with `-` go after `--`: `mise run <task> -- -h`.
-- Dry run is `mise run -n <task> <args>`; the long `--dry-run` fails with args.
+- Dry run: use `-n`; in deploy_with_k3s `mise run --dry-run backup staging` was seen to fail where `-n` works.
 - Renaming an arg also renames `${usage_<name>}` in the body and any `complete` line.
 
 ## Test
