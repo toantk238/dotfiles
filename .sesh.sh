@@ -5,7 +5,7 @@ _sesh_pick() {
   local tab=$'\t' selected list
   # Order: running sessions A-Z (case-insensitive), then config/zoxide entries
   # in sesh's order. Each line gets a "group<TAB>key" prefix for sort, cut drops
-  # it. Inside tmux the cursor starts on the session we're in.
+  # it. Inside tmux the cursor starts on the running session after ours.
   # --no-sort: filter but keep that order while typing, instead of re-ranking
   # by match score.
   local -a extra=()
@@ -18,7 +18,13 @@ _sesh_pick() {
   if [[ -n "$TMUX" ]]; then
     local current pos
     current=$(tmux display-message -p '#S' 2>/dev/null)
-    pos=$(print -r -- "$list" | awk -F'\t' -v cur="$current" '$2 == cur { print NR; exit }')
+    # Start on the running session after ours (wrapping to the first), since
+    # switching to where we already are is pointless.
+    pos=$(print -r -- "$list" | awk -F'\t' -v cur="$current" '
+      $1 != " " { n++ }
+      $2 == cur { found = NR; next }
+      found && !pos { pos = NR }
+      END { if (found) print ((pos && pos <= n) ? pos : 1) }')
     [[ -n "$pos" ]] && extra=(--bind "load:pos($pos)")
   fi
   selected=$(print -r -- "$list" |
