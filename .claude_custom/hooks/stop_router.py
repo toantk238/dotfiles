@@ -35,6 +35,9 @@ class StopDecision:
     # What Claude's last message is for: QUESTION (asks the human something),
     # REPORT (results/summary of finished work) or OTHER.
     purpose: str = "OTHER"
+    # With PROCEED: the concrete step Claude should take now ("Build the sign-in plan,
+    # subagent-driven"), sent back so the reply names the choice instead of a bare "I agree".
+    next_step: str = ""
     # The model that made this decision ("" when no model answered).
     model: str = ""
 
@@ -221,6 +224,9 @@ Reply in this exact format:
 ACTION: <PROCEED | ANSWER | HUMAN_NEEDED>
 PURPOSE: <QUESTION | REPORT | OTHER>
 ANSWER: <your concise answer if ACTION is ANSWER, reason if ACTION is HUMAN_NEEDED or PROCEED>
+NEXT_STEP: <with ACTION: PROCEED, the step Claude should take now, as a short instruction that
+names the option chosen when Claude offered several ("Build the sign-in plan, subagent-driven",
+"Commit and push the fix"); empty otherwise>
 
 With ACTION: ANSWER, the ANSWER line is sent to Claude as the human's own reply ("Use
 Postgres", "Option B", the push answer from STEP A). Never put commentary about Claude's message there; if all you have
@@ -234,23 +240,31 @@ def parse_llm_output(output: str) -> StopDecision:
     action = "HUMAN_NEEDED"
     purpose = "OTHER"
     answer_lines: list[str] = []
-    in_answer = False
+    next_step_lines: list[str] = []
+    in_answer = in_next_step = False
     for line in output.splitlines():
         stripped = line.strip()
         if stripped.startswith("ACTION:"):
             action = stripped[len("ACTION:"):].strip().upper()
-            in_answer = False
+            in_answer = in_next_step = False
         elif stripped.startswith("PURPOSE:"):
             purpose = stripped[len("PURPOSE:"):].strip().upper()
-            in_answer = False
+            in_answer = in_next_step = False
         elif stripped.startswith("ANSWER:"):
             answer_lines = [stripped[len("ANSWER:"):].strip()]
-            in_answer = True
+            in_answer, in_next_step = True, False
+        elif stripped.startswith("NEXT_STEP:"):
+            next_step_lines = [stripped[len("NEXT_STEP:"):].strip()]
+            in_answer, in_next_step = False, True
         elif in_answer and stripped:
             answer_lines.append(stripped)
+        elif in_next_step and stripped:
+            next_step_lines.append(stripped)
     answer = " ".join(part for part in answer_lines if part).strip()
-    logger.debug(f"Parsed → action={action} purpose={purpose} answer={answer!r}")
-    return StopDecision(action=action, answer=answer, purpose=purpose)
+    next_step = " ".join(part for part in next_step_lines if part).strip()
+    logger.debug(f"Parsed → action={action} purpose={purpose} answer={answer!r} "
+                 f"next_step={next_step!r}")
+    return StopDecision(action=action, answer=answer, purpose=purpose, next_step=next_step)
 
 
 _STATE_FILE = os.path.join(tempfile.gettempdir(), "stop_router_last_text.json")
@@ -403,6 +417,22 @@ def _drop_answer_to_a_report(decision: StopDecision) -> StopDecision:
     return decision
 
 
+# Appended to every reply the model writes: a bare "I agree" reads to Claude as a relayed
+# approval it may set aside, so say plainly that this hook speaks for the user.
+GO_AHEAD = ("Go ahead now, without asking me to approve this step again: per the user's "
+            "CLAUDE.md, this hook's reply is their consent.")
+
+
+def reply_for(decision: StopDecision) -> str:
+    """The feedback sent to Claude for a PROCEED or ANSWER decision ("" for neither)."""
+    if decision.action == "PROCEED":
+        step = decision.next_step.rstrip(". ") or "Do what you recommended"
+        return f"{step}. {GO_AHEAD}"
+    if decision.action == "ANSWER" and decision.answer:
+        return f'{decision.answer.rstrip(". ")}. {GO_AHEAD}'
+    return ""
+
+
 # Hook replies in a row that Claude may answer in words only before the hook stops replying.
 MAX_IGNORED_FEEDBACK = 3
 
@@ -423,11 +453,8 @@ def handle_stop(last_text: str, original_request: str, latest_request: str = "",
             logger.info(f"Passing to human: Claude ignored the last hook reply and asks nothing "
                         f"(action={decision.action}, purpose={decision.purpose})")
             sys.exit(0)
-        if decision.action == "PROCEED":
-            context = 'Your recommendation looks good. I agree. Please continue accordingly.'
-        elif decision.action == "ANSWER" and decision.answer:
-            context = f'{decision.answer.rstrip(".")}. Please continue accordingly.'
-        else:
+        context = reply_for(decision)
+        if not context:
             logger.info(f"Passing to human (action={decision.action}) reason={decision.answer!r}")
             sys.exit(0)
 

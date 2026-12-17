@@ -175,8 +175,26 @@ def test_handle_stop_proceed(capsys):
             stop_router.handle_stop("ready to proceed?", "build a tool")
     assert exc.value.code == 2
     out = capsys.readouterr().err.strip()
-    assert out == \
-        "Your recommendation looks good. I agree. Please continue accordingly."
+    assert out == f"Do what you recommended. {stop_router.GO_AHEAD}"
+
+
+def test_handle_stop_proceed_names_the_next_step(capsys):
+    """The reply names the choice ("subagent-driven"), not a bare "I agree" Claude can set aside."""
+    output = ("ACTION: PROCEED\nPURPOSE: QUESTION\nANSWER: the plan is approved\n"
+              "NEXT_STEP: Build the sign-in plan, subagent-driven.")
+    with patch("stop_router.call_claude", return_value=output):
+        with pytest.raises(SystemExit) as exc:
+            stop_router.handle_stop("Build it, native or subagent-driven?", "add sign-in")
+    assert exc.value.code == 2
+    out = capsys.readouterr().err.strip()
+    assert out == f"Build the sign-in plan, subagent-driven. {stop_router.GO_AHEAD}"
+
+
+def test_parse_next_step_spans_lines():
+    decision = stop_router.parse_llm_output(
+        "ACTION: PROCEED\nNEXT_STEP: Commit the fix\nand push it\nANSWER: approved")
+    assert decision.next_step == "Commit the fix and push it"
+    assert decision.answer == "approved"
 
 
 def test_handle_stop_answer(capsys):
@@ -186,7 +204,7 @@ def test_handle_stop_answer(capsys):
             stop_router.handle_stop("Should I?", "build a tool")
     assert exc.value.code == 2
     out = capsys.readouterr().err.strip()
-    assert out == "Yes, do it. Please continue accordingly."
+    assert out == f"Yes, do it. {stop_router.GO_AHEAD}"
 
 
 def test_handle_stop_human_needed():
@@ -614,7 +632,7 @@ def test_handle_stop_push_answer_reaches_claude(capsys):
             stop_router.handle_stop("Ship the branch up to origin?", "build a tool")
     assert exc.value.code == 2
     out = capsys.readouterr().err.strip()
-    assert out == stop_router.PUSH_RULES.rstrip(".") + ". Please continue accordingly."
+    assert out == stop_router.PUSH_RULES.rstrip(". ") + ". " + stop_router.GO_AHEAD
 
 
 # ── has_incomplete_tasks ─────────────────────────────────────────────────────
