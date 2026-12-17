@@ -13,6 +13,8 @@ Skipped when the Claude pane is already focused.
 """
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -39,6 +41,12 @@ def run(cmd, **kw):
 
 
 def ppid_and_comm(pid):
+    if not Path("/proc").is_dir():  # macOS: no procfs, ask ps
+        r = run(["ps", "-o", "ppid=,comm=", "-p", str(pid)])
+        parts = r.stdout.strip().split(None, 1)
+        if r.returncode != 0 or len(parts) != 2:
+            return None, None
+        return int(parts[0]), Path(parts[1]).name
     try:
         stat = Path(f"/proc/{pid}/stat").read_text()
     except OSError:
@@ -129,8 +137,40 @@ def focus(loc, token):
             logger.warning("kitty focus failed: %s", r.stderr.strip())
 
 
+def notify_macos(payload):
+    """macOS: terminal-notifier runs `--focus` on click; osascript fallback (no click)."""
+    title, body = payload["title"], payload["body"] or "Claude Code"
+    notifier = shutil.which("terminal-notifier")
+    if notifier:
+        on_click = shlex.join([sys.executable, str(Path(__file__).resolve()),
+                               "--focus", json.dumps(payload["loc"])])
+        cmd = [notifier, "-title", title, "-message", body,
+               "-group", payload["key"], "-execute", on_click]
+        if payload["critical"]:
+            cmd += ["-sound", "default"]
+        if "kitty_socket" in payload["loc"]:
+            cmd += ["-activate", "net.kovidgoyal.kitty"]
+        # -execute stays alive until the click; we are already detached
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True,
+                               timeout=WAIT_TIMEOUT_SEC)
+        except subprocess.TimeoutExpired:
+            logger.info("macOS notification not clicked within %ss", WAIT_TIMEOUT_SEC)
+            return
+        logger.info("terminal-notifier rc=%s %s", r.returncode, r.stderr.strip())
+        if r.returncode == 0:
+            return
+        # e.g. rc=3: notifications turned off for terminal-notifier in System Settings
+    script = "on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv)\nend run"
+    r = run(["osascript", "-e", script, body, title])
+    logger.info("osascript notify rc=%s %s", r.returncode, r.stderr.strip())
+
+
 def wait_for_click(payload):
     """Detached child: show the notification, focus the terminal on click."""
+    if sys.platform == "darwin":
+        notify_macos(payload)
+        return
     loc, title, body, key = payload["loc"], payload["title"], payload["body"], payload["key"]
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     id_file = STATE_DIR / f"{key}.id"
@@ -161,6 +201,9 @@ def wait_for_click(payload):
 def main():
     if len(sys.argv) > 2 and sys.argv[1] == "--wait-click":
         wait_for_click(json.loads(sys.argv[2]))
+        return
+    if len(sys.argv) > 2 and sys.argv[1] == "--focus":  # macOS click callback
+        focus(json.loads(sys.argv[2]), "")
         return
 
     data = json.loads(sys.stdin.read() or "{}")

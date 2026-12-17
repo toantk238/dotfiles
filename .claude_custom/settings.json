@@ -122,7 +122,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "zsh -c \"source ~/.env.zsh; ~/.claude/hooks/context-mode-cache-heal.mjs\""
+            "command": "zsh -c \"source ~/.env.zsh; export PATH=$HOME/.local/share/mise/shims:$PATH; ~/.claude/hooks/context-mode-cache-heal.mjs || true\""
           }
         ]
       }
