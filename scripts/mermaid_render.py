@@ -5,6 +5,7 @@ Examples:
   mermaid_render README.md                    # dark theme, PNGs in README_mermaid/
   mermaid_render README.md --theme light -o img/
   mermaid_render README.md --format svg
+  mermaid_render README.md --size 2400        # longest side 2400px (x scale), for a big diagram that comes out tiny
   mermaid_render README.md --markdown README.rendered.md   # copy with blocks replaced by images
   mermaid_render README.md --transparent      # no background (default: the theme's own)
 
@@ -117,6 +118,8 @@ def render(src, out, config_file, args, tmp):
     cmd = ["mmdc", "-q", "-i", str(inp), "-o", str(out), "-c", str(config_file), "-b", bg]
     if args.format == "png":
         cmd += ["-s", str(args.scale)]
+    if args.size:
+        cmd += ["--size", str(args.size)]
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode == 0:
         return None
@@ -132,6 +135,7 @@ def main(argv=None):
     ap.add_argument("-o", "--out-dir", type=Path, help="default: <stem>_mermaid/ next to the file")
     ap.add_argument("-f", "--format", choices=("png", "svg", "pdf"), default="png", help="default: png")
     ap.add_argument("-s", "--scale", type=int, default=3, help="png scale factor, keeps text sharp (default: 3)")
+    ap.add_argument("--size", type=int, help="longest side in px before --scale; raise it when a big diagram comes out tiny (default: mmdc fits it to an 800px page)")
     ap.add_argument("--font-size", type=int, default=20, help="px (default: 20, mermaid's own is 16)")
     ap.add_argument("--transparent", action="store_true", help="transparent background")
     ap.add_argument("-m", "--markdown", type=Path, help="also write a copy of the markdown with blocks replaced by images")
