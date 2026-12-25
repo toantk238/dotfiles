@@ -1,13 +1,12 @@
 ---
 name: mise-task-completion
-description: How zsh Tab-completion of mise task arguments works for WhoIsIt (mise tasks + the `usage` CLI). Use when adding or renaming mise task args, when a task argument should complete to files/dirs/fixed values, or when debugging `mise run <task> <Tab>`. Other workspaces that still use Justfiles: justfile-param-completion.
+description: "How zsh Tab-completion of mise task arguments works for WhoIsIt (mise tasks + the `usage` CLI). Use when adding or renaming mise task args, when a task argument should complete to files/dirs/fixed values, or when debugging `mise run <task> <Tab>`."
 ---
 
 # Typed completion for mise task arguments
 
 mise builds completion from each task's `usage` spec. The spec comes from the
-task's own declarations, so completion needs no dotfiles code (unlike `.just.sh`,
-which only serves Justfile workspaces).
+task's own declarations, so completion needs no dotfiles code.
 
 ## Setup (once per machine)
 

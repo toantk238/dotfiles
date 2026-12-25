@@ -133,7 +133,7 @@ eza() {
   done
   if (( has_path )); then command eza "$@" </dev/null; else command eza "$@" . </dev/null; fi
 }
-# before the per-tool files so their own compdefs (e.g. just) take precedence
+# before the per-tool files so their own compdefs take precedence
 source "$dot_dir/.carapace.sh"
 # compdef _gnu_generic flutter
 
@@ -186,7 +186,6 @@ source "$dot_dir/.tmux.sh"
 source "$dot_dir/.android.sh"
 source "$dot_dir/.ios.sh"
 # source "$dot_dir/.ranger.sh" # replaced by yazi
-source "$dot_dir/.just.sh"
 source "$dot_dir/.ssh.sh"
 source "$dot_dir/.gh.sh"
 source "$dot_dir/.yazi.sh"

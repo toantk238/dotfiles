@@ -33,7 +33,7 @@
     ~/.claude/agents: .claude_custom/agents
     ~/.claude/hooks: .claude_custom/hooks
     ~/.claude/settings.json: .claude_custom/settings.json
-    ~/.claude/skills/justfile-param-completion: .claude_custom/skills/justfile-param-completion
+    ~/.claude/skills/mise-task-completion: .claude_custom/skills/mise-task-completion
     ~/.claude/skills/dotfiles-cross-platform: .claude_custom/skills/dotfiles-cross-platform
     ~/.claude/skills/dotfiles-machine-local: .claude_custom/skills/dotfiles-machine-local
     ~/.gemini/hooks: .gemini_custom/hooks

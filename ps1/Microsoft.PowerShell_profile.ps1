@@ -25,7 +25,6 @@ oh-my-posh init pwsh | Invoke-Expression
 Import-Module git-aliases -DisableNameChecking
 
 . (Join-Path -Path $PSScriptRoot -ChildPath "lf.ps1")
-. (Join-Path -Path $PSScriptRoot -ChildPath "just.ps1")
 
 Invoke-Expression (& { (zoxide init powershell --cmd j | Out-String) })
 
