@@ -154,6 +154,14 @@
   },
   "forceLoginMethod": "claudeai",
   "outputStyle": "default",
+  "modelSettings": {
+    "claude-fable-5-2": {
+      "effortLevel": "medium"
+    },
+    "claude-opus-5-6": {
+      "effortLevel": "high"
+    }
+  },
   "askUserQuestionTimeout": "60s",
   "autoUpdatesChannel": "latest",
   "minimumVersion": "2.1.241",
@@ -163,10 +171,5 @@
   "autoCompactEnabled": true,
   "remoteControlAtStartup": true,
   "inputNeededNotifEnabled": true,
-  "agentPushNotifEnabled": true,
-  "modelSettings": {
-    "claude-fable-5-2": {
-      "effortLevel": "high"
-    }
-  }
+  "agentPushNotifEnabled": true
 }
