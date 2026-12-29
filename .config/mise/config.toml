@@ -11,6 +11,8 @@ imagemagick = "7.1.2_31"
 pnpm = "12"
 codegraph = "1.6.7"
 code-review-graph = "2.4.0"
+python = "3.15.2"
+yarn = "latest"
 usage = "latest"
 
 [settings]
