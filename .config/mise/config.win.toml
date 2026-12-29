@@ -4,6 +4,9 @@
 
 [tools]
 node = "24"
+# MCP servers (registered by .claude_custom/install-mcp.py)
+"npm:@modelcontextprotocol/server-memory" = "latest"
+"npm:@modelcontextprotocol/server-sequential-thinking" = "latest"
 
 [settings]
 # Honour .nvmrc / .node-version files in projects, like nvm did

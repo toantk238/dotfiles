@@ -36,7 +36,13 @@ def log(msg, color=NC):
 
 
 # npm shims are .cmd files on Windows; Claude Code can't spawn them directly.
-WINDOWS_CMD_SHIMS = {"npx", "npm", "codegraph"}
+WINDOWS_CMD_SHIMS = {
+    "npx",
+    "npm",
+    "codegraph",
+    "mcp-server-memory",
+    "mcp-server-sequential-thinking",
+}
 
 
 def expand(value):
@@ -61,6 +67,8 @@ def resolve_server(name, server):
         log(f"Skipping {name}: {expand(requires)} not found", YELLOW)
         return None
     server["args"] = [expand(a) for a in server.get("args", [])]
+    if "env" in server:
+        server["env"] = {k: expand(v) for k, v in server["env"].items()}
     if sys.platform == "win32" and server["command"] in WINDOWS_CMD_SHIMS:
         server["args"] = ["/c", server["command"], *server["args"]]
         server["command"] = "cmd"

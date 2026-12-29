@@ -9,9 +9,12 @@ ruby = "3.4.11"
 helm = "4"
 imagemagick = "7.1.2_31"
 pnpm = "12"
-codegraph = "1.6.7"
-code-review-graph = "2.4.0"
+codegraph = "latest"
+code-review-graph = "latest"
 usage = "latest"
+# MCP servers (registered by .claude_custom/install-mcp.py)
+"npm:@modelcontextprotocol/server-memory" = "latest"
+"npm:@modelcontextprotocol/server-sequential-thinking" = "latest"
 
 [settings]
 # Honour .nvmrc / .node-version / .ruby-version files in projects, like nvm/rvm did
