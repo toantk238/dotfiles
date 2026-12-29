@@ -223,6 +223,7 @@ source "$dot_dir/.kubectl.sh"
 source "$dot_dir/.atuin.sh"
 source "$dot_dir/.cargo.sh"
 source "$dot_dir/.pnpm.sh"
+source "$dot_dir/.simee.sh"
 
 # autoload -U compinit && compinit
 
