@@ -1,7 +1,10 @@
 # Tab titles, used from kitty.conf as {custom} (kitty calls draw_title).
-# Local tmux titles ("<host> ❐ ...") drop the host; remote tabs get a short
-# "host" badge, background-colored per host, so ssh tabs stand out. The host
-# comes from the remote tmux title, else from the foreground ssh command line.
+# One short line per tab: "<claude> <host> <name>", e.g. "✳ [mini] device-hub".
+# - claude: an orange ✳ while Claude Code runs, else blank so names line up.
+# - host: remote tabs only, a short badge background-colored per host. It comes
+#   from the remote tmux title, else from the foreground ssh command line.
+# - name: the tmux session, or "…/folder" (or the raw title) outside tmux.
+# tmux titles are "<host> ❐ <session> ● <index> <window>" (.tmux.conf.local).
 import os
 import re
 import socket
@@ -17,10 +20,13 @@ LOCAL_HOST = socket.gethostname()
 # both the active and inactive tab.
 PALETTE = ["f92672", "a6e22e", "66d9ef", "e6db74", "fd971f", "ae81ff"]
 BADGE_FG = "272822"
-WIDTH = 12
-# A remote tmux window named after the shell ("13 ● 1 zsh") adds nothing, nor
-# does the window index left dangling once it is gone.
-SHELL_SUFFIX = re.compile(r"(\s+●\s+\d+)?\s+(zsh|bash|fish|sh)$")
+WIDTH = 6
+CLAUDE_MARK = "✳"
+CLAUDE_COLOR = "d97757"
+TMUX_TITLE = re.compile(r"^(?P<session>.+?)\s+●\s+\d+(?:\s+(?P<window>.*))?$")
+# Outside tmux Claude Code sets the title itself: "✳ topic", or one of these
+# two spinner frames while working.
+CLAUDE_TITLE = re.compile(r"^[✳⠂⠐]\s+(?P<topic>.*)$")
 
 
 def ssh_destination(tab_id):
@@ -127,17 +133,34 @@ if _boss is not None:
 
 
 def short(host):
-    # IPs stay whole; hostnames lose their domain and, past WIDTH chars, keep
-    # the start plus a short trailing "-segment" ("MobileH…mini").
+    """Shorten a host to a tag: the badge color already tells hosts apart.
+    "MobileHealths-Mac-mini" -> "mini", "192.168.1.68" -> ".68"."""
     if host.replace(".", "").isdigit():
-        return host
+        return "." + host.rpartition(".")[2]
     name = host.split(".")[0]
     if len(name) <= WIDTH:
         return name
     tail = re.split("[-_]", name)[-1]
-    if 0 < len(tail) <= 5 and tail != name:
-        return name[: WIDTH - 1 - len(tail)] + "…" + tail
+    if 2 <= len(tail) < WIDTH and tail != name and not tail.isdigit():
+        return tail
     return name[: WIDTH - 1] + "…"
+
+
+def parse(rest):
+    """Return (is Claude running, name to show) for a title without its host."""
+    m = TMUX_TITLE.match(rest)
+    if m:
+        # .claude.sh names the window "🤖 <label>"; started without that
+        # wrapper, tmux names it after the command.
+        window = m["window"] or ""
+        return window.startswith("🤖") or window == "claude", m["session"]
+    m = CLAUDE_TITLE.match(rest)
+    if m:
+        return True, m["topic"]
+    if rest.startswith(("/", "~", "…")) and rest.count("/") > 1:
+        folder = rest.rstrip("/").rpartition("/")[2]
+        return False, f"…/{folder}"
+    return False, rest
 
 
 def remote_host(title, tab_id):
@@ -182,25 +205,27 @@ def fit(text, width):
 def draw_title(data):
     fmt = data["fmt"]
     remote, rest = remote_host(data["title"], data["tab_id"])
-    # Room left after the template's "{index}: " prefix and the spaces the
-    # separator style pads each tab with (the edge spaces of tab_separator).
+    claude, name = parse(rest)
+    mark = f"{getattr(fmt.fg, '_' + CLAUDE_COLOR)}{CLAUDE_MARK}{fmt.fg.tab} " if claude else "  "
+    # Room left after the template's "{index} " prefix, the Claude column and the
+    # spaces the separator style pads each tab with (the edge spaces of
+    # tab_separator).
     sep = get_options().tab_separator
     pad = len(sep) - len(sep.strip(" "))
     limit = data["max_title_length"]
-    room = limit - pad - len(f"{data['index']}: ") if limit > 0 else 0
+    room = limit - pad - len(f"{data['index']} ") - 2 if limit > 0 else 0
     if not remote:
-        return fit(rest, room) if room else rest
+        return mark + (fit(name, room) if limit > 0 else name)
     label = short(remote)
-    rest = SHELL_SUFFIX.sub("", rest)
-    if room:
-        rest = fit(rest, room - wcswidth(label) - 3)  # badge padding + gap
+    if limit > 0:
+        name = fit(name, room - wcswidth(label) - 3)  # badge padding + gap
     color = PALETTE[_colors.get(remote, _hash_color(remote))]
     badge = f"{getattr(fmt.bg, '_' + color)}{getattr(fmt.fg, '_' + BADGE_FG)}{fmt.bold} {label} {fmt.nobold}{fmt.bg.tab}{fmt.fg.tab}"
-    # Inactive tabs also show the title in the host color; on the active tab's
+    # Inactive tabs also show the name in the host color; on the active tab's
     # lighter background red/purple get too low-contrast, so it keeps the default.
-    if rest and not _is_active(data["tab_id"]):
-        rest = f"{getattr(fmt.fg, '_' + color)}{rest}{fmt.fg.tab}"
-    return f"{badge} {rest}".rstrip()
+    if name and not _is_active(data["tab_id"]):
+        name = f"{getattr(fmt.fg, '_' + color)}{name}{fmt.fg.tab}"
+    return f"{mark}{badge} {name}".rstrip()
 
 
 def _is_active(tab_id):
