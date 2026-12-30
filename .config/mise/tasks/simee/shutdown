@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Shut down a running iOS simulator / Android emulator with simee"
+#USAGE arg "<device>" help="Device to shut down (Tab lists the ones that are running)"
+#USAGE complete "device" run=#"simee list 2>/dev/null | sed -nE 's/^ +(.*) \([^()]*\) \(Booted\) \[.*/\1/p' | sort -u"#
+set -euo pipefail
+command -v simee >/dev/null || { echo "simee:shutdown: simee is not installed" >&2; exit 1; }
+
+simee shutdown "$usage_device"
