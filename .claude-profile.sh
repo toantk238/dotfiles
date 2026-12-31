@@ -6,32 +6,36 @@
 # servers), plugins/, cache, history, projects/memory. Two profiles may log in
 # to the same Claude account: each /login is its own OAuth grant.
 #
-# Modes:
-#   isolated (default)  set up once from .claude_custom, then independent:
-#                       - settings.json, CLAUDE.md: own copies; edit freely,
-#                         `update` merges later .claude_custom changes in
-#                         without undoing yours (base copy in .base/)
-#                       - plugins: own installs of the plugins settings.json
-#                         enables (claude plugin install), own marketplaces
-#                       - MCP servers: .claude_custom/install-mcp.py
-#                       - hooks, agents, skills: links to .claude_custom (code
-#                         from install.conf.yaml); hook logs go to
-#                         <profile>/logs/hooks
-#   shared (--shared)   links settings, plugins, skills, history, memory... back
-#                       to ~/.claude; only logins and .claude.json are its own.
+# A profile is set up once from .claude_custom, then independent:
+#   - settings.json, CLAUDE.md: own copies; edit freely, `update` merges later
+#     .claude_custom changes in without undoing yours (base copy in .base/)
+#   - plugins: own installs of the plugins settings.json enables (claude
+#     plugin install), own marketplaces
+#   - MCP servers: .claude_custom/install-mcp.py
+#   - hooks, agents, skills: links to .claude_custom (code from
+#     install.conf.yaml); hook logs go to <profile>/logs/hooks
 #
-#   claude-profile new work [--shared]  create + set up a profile
+# A project belongs to one profile at a time. `chown` hands it over: sessions,
+# memory and prompt history move, so /resume and memory carry on in the new
+# profile (.claude_custom/profile-chown.py).
+#
+#   claude-profile new work             create + set up a profile
 #   claude-profile update work          re-apply .claude_custom: settings.json
 #                                       and CLAUDE.md (3-way merge, the
 #                                       profile's own changes win), links, MCP
 #                                       servers, newly enabled plugins
 #     [--dry-run]                       show what would change
 #     [--force]                         take .claude_custom wholesale (*.bak)
-#   claude-profile update --all         same for every isolated profile
+#   claude-profile update --all         same for every profile
 #                                       (./install.sh runs this)
-#   claude-profile setup work           = update; also converts a shared profile
+#   claude-profile setup work           = update; also creates the profile
 #   claude-profile work [args...]       run claude in it (alias: ccp work)
 #   claude-profile use work             pin it to this dir: .envrc + direnv allow
+#   claude-profile chown work [--dry-run]
+#                                       make it the owner of this dir tree: move
+#                                       sessions + memory here from the other
+#                                       profiles, then pin it. Nested dirs
+#                                       pinned to another profile are skipped
 #   claude-profile ls                   list profiles, mode, login, MCP logins
 #   claude-profile rm work              delete a profile (asks first)
 #
@@ -48,24 +52,16 @@
 # the default profile's Figma connection instead of its own plugin login.
 
 : "${CLAUDE_PROFILE_ROOT:=$HOME/.claude-profiles}"
-CLAUDE_PROFILE_SHARED=(
-  settings.json settings.local.json CLAUDE.md
-  agents hooks skills commands output-styles plugins
-  projects file-history plans todos history.jsonl
-)
 _claude_profile_dotdir="${${(%):-%x}:A:h}"
 _claude_profile_env_default='# KEY=VALUE, exported when claude runs in this profile.
 # claude.ai connectors follow the Claude account, not the profile: keep them
 # off so MCP logins (Figma, ...) come only from this profile.
 ENABLE_CLAUDEAI_MCP_SERVERS=false'
 
-# Prints shared|isolated, or nothing for a dir that was never set up.
-# "custom" was an earlier half-isolated mode; it upgrades to isolated.
-_claude_profile_mode() {
-  [[ -f "$1/.profile-mode" ]] || return 0
-  local m="$(<"$1/.profile-mode")"
-  [[ "$m" == custom ]] && m=legacy
-  print -r -- "$m"
+# Was this profile fully set up? Other contents of .profile-mode are retired
+# modes ("custom", "shared"); setup brings those up to date.
+_claude_profile_ready() {
+  [[ -f "$1/.profile-mode" && "$(<"$1/.profile-mode")" == isolated ]]
 }
 
 # ln -s $1 $2 unless it is already that link; never clobbers real files.
@@ -93,17 +89,10 @@ _claude_profile_custom_links() {
 
 # Cheap per-launch upkeep of a profile's links (no network).
 _claude_profile_link() {
-  local dir="$1" item rel src dst
+  local dir="$1" rel src dst
   mkdir -p -- "$dir" && chmod 700 "$dir" || return
   [[ -e "$dir/profile.env" ]] || print -r -- "$_claude_profile_env_default" > "$dir/profile.env"
-  if [[ "$(_claude_profile_mode "$dir")" == shared ]]; then
-    for item in "${CLAUDE_PROFILE_SHARED[@]}"; do
-      src="$HOME/.claude/$item"
-      [[ -e "$src" || -L "$src" ]] && _claude_profile_ln "$src" "$dir/$item"
-    done
-    return 0
-  fi
-  # isolated: nothing may point into the default ~/.claude
+  # Nothing may point into the default ~/.claude (retired shared mode did).
   for dst in "$dir"/*(N@) "$dir"/.*(N@); do
     [[ "$(readlink "$dst")" == "$HOME/.claude"(|/*) ]] && rm -f -- "$dst"
   done
@@ -114,13 +103,11 @@ _claude_profile_link() {
   done < <(_claude_profile_custom_links)
 }
 
-# Per launch: copy onboarding flags so a new profile skips the intro, and in
-# shared mode mirror user-scope MCP servers (claude mcp add -s user) from
-# ~/.claude.json. OAuth tokens stay per profile either way.
+# Per launch: copy onboarding flags so a new profile skips the intro.
 _claude_profile_sync_state() {
-  python3 - "$HOME/.claude.json" "$1/.claude.json" "$(_claude_profile_mode "$1")" <<'PY'
+  python3 - "$HOME/.claude.json" "$1/.claude.json" <<'PY'
 import json, os, sys
-src, dst, mode = sys.argv[1:]
+src, dst = sys.argv[1:]
 def load(p):
     try:
         with open(p) as f:
@@ -129,8 +116,6 @@ def load(p):
         return {}
 base, prof = load(src), load(dst)
 new = dict(prof)
-if mode == "shared":
-    new["mcpServers"] = base.get("mcpServers", {})
 for k in ("hasCompletedOnboarding", "lastOnboardingVersion", "theme"):
     if k in base and k not in new:
         new[k] = base[k]
@@ -191,7 +176,6 @@ PY
 )
 }
 
-# Full isolated setup; safe to re-run. Converts shared/legacy profiles.
 # Bring the profile's own settings.json / CLAUDE.md up to date with
 # .claude_custom/settings.json (hook paths rewritten to the profile) and
 # ~/.claude/CLAUDE.md. Three-way merge against <profile>/.base/, the upstream
@@ -310,8 +294,7 @@ if md_new is not None:
 PY
 }
 
-# Full isolated setup / update; safe to re-run. Converts shared/legacy
-# profiles. $2=1 --force, $3=1 --dry-run (see _claude_profile_sync_config).
+# Full setup / update; safe to re-run. $2=1 --force, $3=1 --dry-run (see _claude_profile_sync_config).
 _claude_profile_setup() {
   local dir="$1" force="${2:-0}" dry="${3:-0}"
   if (( dry )); then
@@ -320,10 +303,6 @@ _claude_profile_setup() {
     return
   fi
   mkdir -p -- "$dir" && chmod 700 "$dir" || return
-  if [[ "$(_claude_profile_mode "$dir")" == shared && -f "$dir/.claude.json" ]]; then
-    # Servers mirrored from ~/.claude.json; isolated installs its own.
-    python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d.pop("mcpServers",None); json.dump(d,open(p,"w"),indent=2)' "$dir/.claude.json"
-  fi
   print isolated > "$dir/.profile-mode"
   _claude_profile_link "$dir" || return
   _claude_profile_sync_config "$dir" "$force" 0 || return
@@ -361,11 +340,10 @@ PY
 # config dir and prints it; prints nothing for "default"/unset. A profile
 # that was never set up (e.g. named first in .envrc) is set up on the spot.
 _claude_profile_dir() {
-  local name="$CLAUDE_PROFILE" dir mode
+  local name="$CLAUDE_PROFILE" dir
   [[ -z "$name" || "$name" == default ]] && return 0
   dir="$CLAUDE_PROFILE_ROOT/$name"
-  mode="$(_claude_profile_mode "$dir")"
-  if [[ -z "$mode" || "$mode" == legacy ]]; then
+  if ! _claude_profile_ready "$dir"; then
     print -u2 "claude-profile: setting up profile '$name' ($dir)"
     _claude_profile_setup "$dir" >&2 || return
   else
@@ -375,10 +353,29 @@ _claude_profile_dir() {
 }
 
 _claude_profile_valid_name() {
-  if [[ ! "$1" =~ '^[A-Za-z0-9_.-]+$' ]] || [[ "$1" == (default|ls|list|new|add|rm|remove|use|setup|update|help) ]]; then
+  if [[ ! "$1" =~ '^[A-Za-z0-9_.-]+$' ]] || [[ "$1" == (default|ls|list|new|add|rm|remove|use|chown|setup|update|help) ]]; then
     print -u2 "claude-profile: bad profile name '$1' (letters, digits, . _ -; not a subcommand name)"
     return 1
   fi
+}
+
+_claude_profile_exists() {
+  [[ "$1" == default || -d "$CLAUDE_PROFILE_ROOT/$1" ]] && return 0
+  print -u2 "claude-profile: no profile '$1' (create it: claude-profile new $1)"
+  return 1
+}
+
+# Pin a profile to the current directory tree via direnv.
+_claude_profile_pin() {
+  local envrc="$PWD/.envrc" text
+  if [[ -f "$envrc" ]] && grep -Eq '^use[ _]claude_profile ' "$envrc"; then
+    # Not sed -i: its syntax differs between macOS and Linux.
+    text="$(sed -E "s/^(use[ _]claude_profile) .*/\\1 $1/" "$envrc")" && print -r -- "$text" > "$envrc" || return
+  else
+    print -r -- "use claude_profile $1" >> "$envrc"
+  fi
+  print "$envrc: use claude_profile $1"
+  if (( $+commands[direnv] )); then direnv allow "$PWD"; fi
 }
 
 claude-profile() {
@@ -388,9 +385,9 @@ claude-profile() {
       sed -n '/^# Claude Code profiles/,/^$/p' "$_claude_profile_dotdir/.claude-profile.sh" | sed 's/^# \{0,1\}//'
       ;;
     ls|list)
-      printf '%-12s %-8s ' default -; _claude_profile_who "$HOME/.claude" "$HOME/.claude.json"
+      printf '%-12s ' default; _claude_profile_who "$HOME/.claude" "$HOME/.claude.json"
       for dir in "$CLAUDE_PROFILE_ROOT"/*(N/); do
-        printf '%-12s %-8s ' "${dir:t}" "$(_claude_profile_mode "$dir")"; _claude_profile_who "$dir"
+        printf '%-12s ' "${dir:t}"; _claude_profile_who "$dir"
       done
       ;;
     new|add)
@@ -401,13 +398,8 @@ claude-profile() {
         print -u2 "claude-profile: '$name' already exists (re-run setup: claude-profile setup $name)"
         return 1
       fi
-      if [[ "$3" == --shared ]]; then
-        mkdir -p -- "$dir" && print shared > "$dir/.profile-mode"
-        _claude_profile_link "$dir" && _claude_profile_sync_state "$dir" || return
-      else
-        _claude_profile_setup "$dir" || return
-      fi
-      print "profile '$name' ready ($(_claude_profile_mode "$dir")): $dir"
+      _claude_profile_setup "$dir" || return
+      print "profile '$name' ready: $dir"
       print "next: claude-profile $name   then /login and /mcp -> figma -> Authenticate"
       ;;
     update|setup)
@@ -423,13 +415,13 @@ claude-profile() {
         esac
       done
       if (( all )); then
-        # Every isolated profile (install.sh runs this).
+        # Every profile (install.sh runs this).
         local -i n=0
         for dir in "$CLAUDE_PROFILE_ROOT"/*(N/); do
-          [[ "$(_claude_profile_mode "$dir")" == (isolated|legacy) ]] || continue
+          [[ -f "$dir/.profile-mode" ]] || continue
           print "${dir:t}:"; _claude_profile_setup "$dir" "$force" "$dry" || return; (( n++ ))
         done
-        print "$n isolated profile(s) $( (( dry )) && print checked || print updated)"
+        print "$n profile(s) $( (( dry )) && print checked || print updated)"
         return
       fi
       if [[ -z "$name" ]]; then
@@ -439,10 +431,6 @@ claude-profile() {
       dir="$CLAUDE_PROFILE_ROOT/$name"
       if [[ "$cmd" == update && ! -d "$dir" ]]; then
         print -u2 "claude-profile: no profile '$name' (create it: claude-profile new $name)"; return 1
-      fi
-      if [[ "$(_claude_profile_mode "$dir")" == shared && "$cmd" == update ]] && (( ! dry )); then
-        print -u2 "claude-profile: '$name' is a shared profile (follows ~/.claude already); 'claude-profile setup $name' converts it to isolated"
-        return 1
       fi
       _claude_profile_setup "$dir" "$force" "$dry" || return
       (( dry )) || print "profile '$name' up to date with .claude_custom: $dir"
@@ -458,30 +446,33 @@ claude-profile() {
       find "$dir" -type l -delete && rm -rf -- "$dir"
       ;;
     use)
-      # Pin a profile to the current directory tree via direnv.
       name="$2"
       if [[ -z "$name" ]]; then
         print -u2 "usage: claude-profile use <name|default>"; return 1
       fi
-      if [[ "$name" != default && ! -d "$CLAUDE_PROFILE_ROOT/$name" ]]; then
-        print -u2 "claude-profile: no profile '$name' (create it: claude-profile new $name)"
-        return 1
+      _claude_profile_exists "$name" && _claude_profile_pin "$name"
+      ;;
+    chown)
+      local arg dry=""
+      name=""
+      for arg in "${@:2}"; do
+        case "$arg" in
+          --dry-run|-n) dry=--dry-run ;;
+          -*) print -u2 "claude-profile: unknown option $arg"; return 1 ;;
+          *) name="$arg" ;;
+        esac
+      done
+      if [[ -z "$name" ]]; then
+        print -u2 "usage: claude-profile chown <name|default> [--dry-run]   (in the project or workspace dir)"; return 1
       fi
-      local envrc="$PWD/.envrc"
-      if [[ -f "$envrc" ]] && grep -q '^use claude_profile ' "$envrc"; then
-        sed -i "s/^use claude_profile .*/use claude_profile $name/" "$envrc"
-      else
-        print -r -- "use claude_profile $name" >> "$envrc"
-      fi
-      print "$envrc: use claude_profile $name"
-      (( $+commands[direnv] )) && direnv allow "$PWD"
+      _claude_profile_exists "$name" || return
+      CLAUDE_PROFILE_ROOT="$CLAUDE_PROFILE_ROOT" python3 "$_claude_profile_dotdir/.claude_custom/profile-chown.py" \
+        "$name" "$PWD" $dry || return
+      [[ -n "$dry" ]] || _claude_profile_pin "$name"
       ;;
     *)
       name="$cmd"; shift
-      if [[ "$name" != default && ! -d "$CLAUDE_PROFILE_ROOT/$name" ]]; then
-        print -u2 "claude-profile: no profile '$name' (create it: claude-profile new $name)"
-        return 1
-      fi
+      _claude_profile_exists "$name" || return
       CLAUDE_PROFILE="$name" claude "$@"
       ;;
   esac
@@ -494,7 +485,7 @@ _claude_profile_complete() {
   profiles=(default "$CLAUDE_PROFILE_ROOT"/*(N/:t))
   if (( CURRENT == 2 )); then
     _alternatives \
-      'commands:command:((ls\:"list profiles" new\:"create a profile" update\:"re-apply .claude_custom to a profile" setup\:"update, or convert a shared profile" rm\:"delete a profile" use\:"pin a profile to this dir (direnv)" help\:"show usage"))' \
+      'commands:command:((ls\:"list profiles" new\:"create a profile" update\:"re-apply .claude_custom to a profile" setup\:"update, or create a profile" rm\:"delete a profile" use\:"pin a profile to this dir (direnv)" chown\:"move sessions and memory of this dir to a profile" help\:"show usage"))' \
       "profiles:profile:(${profiles[*]})"
   elif (( CURRENT == 3 )) && [[ "${words[2]}" == (rm|remove) ]]; then
     _values profile "${profiles[@]:#default}"
@@ -502,8 +493,8 @@ _claude_profile_complete() {
     _values -w option --all --dry-run --force "${profiles[@]:#default}"
   elif (( CURRENT == 3 )) && [[ "${words[2]}" == use ]]; then
     _values profile "${profiles[@]}"
-  elif (( CURRENT == 4 )) && [[ "${words[2]}" == (new|add) ]]; then
-    _values option --shared
+  elif (( CURRENT >= 3 )) && [[ "${words[2]}" == chown ]]; then
+    _values -w option --dry-run "${profiles[@]}"
   else
     _normal
   fi
