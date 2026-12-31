@@ -1,10 +1,12 @@
 # Tab titles, used from kitty.conf as {custom} (kitty calls draw_title).
 # One short line per tab: "<claude> <host> <name>", e.g. "✳ [mini] device-hub".
 # - claude: an orange ✳ while Claude Code runs, else blank so names line up.
-# - host: remote tabs only, a short badge background-colored per host. It comes
-#   from the remote tmux title, else from the foreground ssh command line.
+# - host: remote tabs only, a short badge naming the PC, background-colored per
+#   PC. Badge and color depend only on that PC's hostname, so they are the same
+#   in tmux or not, however ssh was started, and in every kitty window.
 # - name: the tmux session, or "…/folder" (or the raw title) outside tmux.
 # tmux titles are "<host> ❐ <session> ● <index> <window>" (.tmux.conf.local).
+import json
 import os
 import re
 import socket
@@ -12,10 +14,20 @@ import zlib
 
 from kitty.fast_data_types import get_boss, get_options, remove_timer, wcswidth
 from kitty.child import process_data_cache
+from kitty.constants import cache_dir
 from kittens.ssh.utils import get_connection_data
 
 SEP = " ❐ "
-LOCAL_HOST = socket.gethostname()
+
+
+def canonical(host):
+    """Drop the domain: macOS says "Mac-mini.local" where tmux's #h says "Mac-mini"."""
+    if ":" in host or host.replace(".", "").isdigit():
+        return host  # IP address
+    return host.split(".")[0]
+
+
+LOCAL_HOST = canonical(socket.gethostname())
 # Badge backgrounds: Monokai's distinct hues, readable with dark bold text on
 # both the active and inactive tab.
 PALETTE = ["f92672", "a6e22e", "66d9ef", "e6db74", "fd971f", "ae81ff"]
@@ -60,34 +72,40 @@ _boss = get_boss()
 _state = _boss.__dict__.setdefault("_ssh_tab_state", {}) if _boss is not None else {}
 # Tab id -> ssh destination ("" when local), as last checked.
 _seen = _state.setdefault("seen", {})
-# Badge color per open remote host (palette index). Hosts keep their hashed
-# color while it is free and otherwise take an unused one, so open hosts only
-# share a color once there are more hosts than palette entries.
-_colors = _state.setdefault("colors", {})
+# ssh destination (IP, alias) -> hostname that PC reported, so its badge is right
+# before it reports again, or when it doesn't (plain ssh, no shell integration).
+# Kept in a file: each kitty process would otherwise have to learn it again.
+_names = _state.setdefault("names", {})
+NAMES_FILE = os.path.join(cache_dir(), "tab_bar_hosts.json")
 
 
-def _hash_color(host):
-    return zlib.crc32(host.encode()) % len(PALETTE)
+def _load_names():
+    try:
+        with open(NAMES_FILE) as f:
+            _names.update(json.load(f))
+    except (OSError, ValueError):
+        pass  # missing or damaged: hosts are learned again
 
 
-def _assign_colors(hosts):
-    old = dict(_colors)
-    for h in list(_colors):
-        if h not in hosts:
-            del _colors[h]
-    for h in hosts:
-        if h in _colors:
-            continue
-        used = set(_colors.values())
-        free = [i for i in range(len(PALETTE)) if i not in used]
-        pref = _hash_color(h)
-        _colors[h] = pref if pref in free or not free else free[0]
-    return _colors != old
+def _learn(dest, host):
+    if _names.get(dest) == host:
+        return
+    _load_names()  # keep what other kitty processes learned
+    _names[dest] = host
+    tmp = f"{NAMES_FILE}.{os.getpid()}"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(_names, f)
+        os.replace(tmp, NAMES_FILE)
+    except OSError:
+        pass
+
+
+_load_names()
 
 
 def _update(tabs):
-    """Re-check ssh destinations of `tabs`, then recolor and redraw as needed."""
-    boss = get_boss()
+    """Re-check ssh destinations of `tabs` and redraw as needed."""
     # Each foreground_processes call scans all of /proc on kitty's main thread
     # (~15ms with ~1500 processes); share one scan across the tabs checked.
     prev = process_data_cache.start_caching(refresh=True)
@@ -96,21 +114,13 @@ def _update(tabs):
             dest = ssh_destination(tab.id)
             if _seen.get(tab.id) != dest:
                 _seen[tab.id] = dest
+                if dest and dest not in _names:
+                    _load_names()
                 tm = tab.tab_manager_ref()
                 if tm is not None:
                     tm.mark_tab_bar_dirty()
     finally:
         process_data_cache.stop_caching(prev)
-    # Hosts come from titles and the cached destinations: no further scans.
-    hosts = []
-    for tm in boss.all_tab_managers:
-        for tab in tm:
-            host = remote_host(tab.title, tab.id)[0]
-            if host and host not in hosts:
-                hosts.append(host)
-    if _assign_colors(hosts):
-        for tm in boss.all_tab_managers:
-            tm.mark_tab_bar_dirty()
 
 
 def refresh_all():
@@ -163,18 +173,43 @@ def parse(rest):
     return False, rest
 
 
-def remote_host(title, tab_id):
-    """Return (remote host or "" when local, title without the host prefix)."""
-    tmux_host, _, rest = title.partition(SEP) if SEP in title else ("", "", title)
-    remote = tmux_host if tmux_host and tmux_host != LOCAL_HOST else ""
-    if not remote:
-        # Use the destination last checked: draw_title runs on every tab bar
-        # redraw and must not scan /proc itself.
-        remote = _seen[tab_id] if tab_id in _seen else ssh_destination(tab_id)
-        # kitten ssh titles the tab with its own command line until the remote sets one.
-        if remote and rest.startswith(("ssh ", "kitten")):
-            rest = ""
-    return remote, rest
+def reported_host(tab_id):
+    """Hostname in the cwd last reported by the shell (OSC 7), or "". kitten ssh
+    sets this up on the remote; tmux doesn't pass it through."""
+    tab = get_boss().tab_for_id(tab_id)
+    w = tab.active_window if tab else None
+    url = (w.screen.last_reported_cwd if w else "") or ""
+    if isinstance(url, bytes):
+        url = url.decode("utf-8", "replace")
+    return canonical(url.partition("://")[2].partition("/")[0])
+
+
+def tab_host(title, tab_id):
+    """Return (hostname of the PC the tab is on, title without the host prefix)."""
+    # Use the destination last checked: draw_title runs on every tab bar redraw
+    # and must not scan /proc itself.
+    dest = _seen[tab_id] if tab_id in _seen else ssh_destination(tab_id)
+    if SEP in title:
+        host, _, rest = title.partition(SEP)
+        host = canonical(host)
+        # A shell report naming another PC means ssh was chained: dest is that one.
+        if dest and reported_host(tab_id) in ("", LOCAL_HOST, host):
+            _learn(dest, host)
+        return host, rest
+    if not dest or dest in ("localhost", "::1") or dest.startswith("127."):
+        return LOCAL_HOST, title
+    host = reported_host(tab_id)
+    # Until the remote shell starts, the report is still the local shell's.
+    if host and host != LOCAL_HOST:
+        _learn(dest, host)
+    else:
+        host = _names.get(dest) or canonical(dest)
+    # kitten ssh titles the tab with its own command line until the remote sets one.
+    if title.startswith(("ssh ", "kitten")):
+        return host, ""
+    # Then kitty's shell integration sets "<hostname>: <path>"; the badge has the host.
+    prefix, sep, rest = title.partition(": ")
+    return host, rest if sep and canonical(prefix) == host else title
 
 
 def fit(text, width):
@@ -204,7 +239,7 @@ def fit(text, width):
 
 def draw_title(data):
     fmt = data["fmt"]
-    remote, rest = remote_host(data["title"], data["tab_id"])
+    host, rest = tab_host(data["title"], data["tab_id"])
     claude, name = parse(rest)
     mark = f"{getattr(fmt.fg, '_' + CLAUDE_COLOR)}{CLAUDE_MARK}{fmt.fg.tab} " if claude else "  "
     # Room left after the template's "{index} " prefix, the Claude column and the
@@ -214,14 +249,14 @@ def draw_title(data):
     pad = len(sep) - len(sep.strip(" "))
     limit = data["max_title_length"]
     room = limit - pad - len(f"{data['index']} ") - 2 if limit > 0 else 0
-    if not remote:
+    if host == LOCAL_HOST:
         return mark + (fit(name, room) if limit > 0 else name)
-    label = short(remote)
+    label = short(host)
     if limit > 0:
         name = fit(name, room - wcswidth(label) - 3)  # badge padding + gap
-    color = PALETTE[_colors.get(remote, _hash_color(remote))]
+    color = PALETTE[zlib.crc32(host.encode()) % len(PALETTE)]
     badge = f"{getattr(fmt.bg, '_' + color)}{getattr(fmt.fg, '_' + BADGE_FG)}{fmt.bold} {label} {fmt.nobold}{fmt.bg.tab}{fmt.fg.tab}"
-    # Inactive tabs also show the name in the host color; on the active tab's
+    # Inactive tabs also show the name in the PC's color; on the active tab's
     # lighter background red/purple get too low-contrast, so it keeps the default.
     if name and not _is_active(data["tab_id"]):
         name = f"{getattr(fmt.fg, '_' + color)}{name}{fmt.fg.tab}"

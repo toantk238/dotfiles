@@ -15,12 +15,12 @@ def handle_result(args, answer, target_window_id, boss: Boss):
     tm = boss.active_tab_manager
     if tm is None or len(tm.tabs) < 2:
         return
-    remote_host = load_custom_draw_tab_module()["remote_host"]
+    tab_bar = load_custom_draw_tab_module()
     active = tm.active_tab
 
     def key(tab):
-        host = remote_host(tab.title, tab.id)[0].lower()
-        return (host != "", host)
+        host = tab_bar["tab_host"](tab.title, tab.id)[0]
+        return (host != tab_bar["LOCAL_HOST"], host.lower())
 
     wanted = sorted(tm.tabs, key=key)  # stable: keeps order within a group
     # Swap into place one slot at a time so kitty's C-side tab order stays in sync.
