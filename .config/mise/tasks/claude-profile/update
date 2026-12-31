@@ -1,0 +1,16 @@
+#!/usr/bin/env -S zsh -f
+#MISE description="Re-apply .claude_custom to Claude Code profiles (the profile's own changes win)"
+#MISE dir="{{cwd}}"
+#USAGE arg "[profile]" help="Profile to update (or use --all)"
+#USAGE complete "profile" run="ls ${CLAUDE_PROFILE_ROOT:-$HOME/.claude-profiles} 2>/dev/null || true"
+#USAGE flag "-a --all" help="Every profile"
+#USAGE flag "-n --dry-run" help="Only show what would change"
+#USAGE flag "-f --force" help="Take .claude_custom wholesale, dropping the profile's own changes (old files kept as *.bak)"
+source "${0:A:h:h:h:h:h}/.claude-profile.sh" || exit
+
+args=()
+[[ -n "${usage_profile:-}" ]] && args+=("$usage_profile")
+[[ "${usage_all:-false}" == true ]] && args+=(--all)
+[[ "${usage_dry_run:-false}" == true ]] && args+=(--dry-run)
+[[ "${usage_force:-false}" == true ]] && args+=(--force)
+claude-profile update "${args[@]}"

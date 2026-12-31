@@ -1,0 +1,8 @@
+#!/usr/bin/env -S zsh -f
+#MISE description="Delete a Claude Code profile with its logins, sessions and memory, after confirmation"
+#MISE dir="{{cwd}}"
+#USAGE arg "<profile>"
+#USAGE complete "profile" run="ls ${CLAUDE_PROFILE_ROOT:-$HOME/.claude-profiles} 2>/dev/null || true"
+source "${0:A:h:h:h:h:h}/.claude-profile.sh" || exit
+
+claude-profile rm "$usage_profile"

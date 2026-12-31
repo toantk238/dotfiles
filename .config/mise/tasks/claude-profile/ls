@@ -1,0 +1,6 @@
+#!/usr/bin/env -S zsh -f
+#MISE description="List Claude Code profiles with their login and MCP logins"
+#MISE dir="{{cwd}}"
+source "${0:A:h:h:h:h:h}/.claude-profile.sh" || exit
+
+claude-profile ls

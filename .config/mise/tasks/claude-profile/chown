@@ -1,0 +1,11 @@
+#!/usr/bin/env -S zsh -f
+#MISE description="Make a Claude Code profile the owner of the current dir tree: move sessions and memory to it, then pin it"
+#MISE dir="{{cwd}}"
+#USAGE arg "<profile>" help="New owner, or default for ~/.claude"
+#USAGE complete "profile" run="echo default; ls ${CLAUDE_PROFILE_ROOT:-$HOME/.claude-profiles} 2>/dev/null || true"
+#USAGE flag "-n --dry-run" help="Only show what would change"
+source "${0:A:h:h:h:h:h}/.claude-profile.sh" || exit
+
+args=("$usage_profile")
+[[ "${usage_dry_run:-false}" == true ]] && args+=(--dry-run)
+claude-profile chown "${args[@]}"

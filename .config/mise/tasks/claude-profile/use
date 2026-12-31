@@ -1,0 +1,8 @@
+#!/usr/bin/env -S zsh -f
+#MISE description="Pin a Claude Code profile to the current dir (.envrc + direnv allow)"
+#MISE dir="{{cwd}}"
+#USAGE arg "<profile>" help="Profile, or default for ~/.claude"
+#USAGE complete "profile" run="echo default; ls ${CLAUDE_PROFILE_ROOT:-$HOME/.claude-profiles} 2>/dev/null || true"
+source "${0:A:h:h:h:h:h}/.claude-profile.sh" || exit
+
+claude-profile use "$usage_profile"

@@ -39,6 +39,9 @@
 #   claude-profile ls                   list profiles, mode, login, MCP logins
 #   claude-profile rm work              delete a profile (asks first)
 #
+# The same commands are mise tasks (.config/mise/tasks/claude-profile/), except
+# running claude: `mr claude-profile:chown work -n`, `mr claude-profile:ls`.
+#
 # `claude` / `c` follow $CLAUDE_PROFILE, which direnv sets on cd via
 # `use claude_profile <name>` (.config/direnv/direnvrc), so plain `c` inside a
 # pinned tree runs that profile. `ccp <name>` overrides it for one run.
@@ -499,4 +502,5 @@ _claude_profile_complete() {
     _normal
   fi
 }
-(( $+functions[compdef] )) && compdef _claude_profile_complete claude-profile
+# `if`, not &&: sourcing must succeed without compdef (install.sh, mise tasks).
+if (( $+functions[compdef] )); then compdef _claude_profile_complete claude-profile; fi

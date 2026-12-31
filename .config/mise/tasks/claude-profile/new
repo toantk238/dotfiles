@@ -1,0 +1,7 @@
+#!/usr/bin/env -S zsh -f
+#MISE description="Create and set up a Claude Code profile"
+#MISE dir="{{cwd}}"
+#USAGE arg "<profile>" help="Name: letters, digits, . _ -"
+source "${0:A:h:h:h:h:h}/.claude-profile.sh" || exit
+
+claude-profile new "$usage_profile"
