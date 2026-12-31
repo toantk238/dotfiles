@@ -6,7 +6,7 @@
 pre_sudo = true
 
 # containers: would `docker pull` every local image (incl. k3d test builds)
-disable = ["containers", "uv"]
+disable = ["containers", "uv", "jetbrains_toolbox"]
 
 # Steps that fail are just reported, no interactive "retry?" prompt
 ask_retry = false
